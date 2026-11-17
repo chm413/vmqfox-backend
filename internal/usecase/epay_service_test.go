@@ -371,6 +371,7 @@ func TestEPayCreateIgnoresPriceAdjustSettingAndOnlyIncreases(t *testing.T) {
 }
 
 // TestEPayCreateOverloadedWhenNoExactCodeExists：所有候选都没有精确码时不能建单。
+// 文案必须指向「补码」而不是「等一等」——现场排障时这两种原因混在一句话里，站长会去查锁表。
 func TestEPayCreateOverloadedWhenNoExactCodeExists(t *testing.T) {
 	service, env := epayV1TestService(t, nil)
 
@@ -378,11 +379,142 @@ func TestEPayCreateOverloadedWhenNoExactCodeExists(t *testing.T) {
 	if code, _ := ErrorCodeOf(err); code != CodeOverloaded {
 		t.Fatalf("应返回 CodeOverloaded，实际 code=%v err=%v", code, err)
 	}
+	if msg := err.Error(); !strings.Contains(msg, "暂无可用收款码") || strings.Contains(msg, "正在支付中") {
+		t.Fatalf("无精确码时报错应指向二维码配置，实际 %q", msg)
+	}
 	if len(env.locks.attempts) != 0 {
 		t.Fatalf("没有精确码时不得占用任何金额，实际 %v", env.locks.attempts)
 	}
 	if len(env.orders.created) != 0 {
 		t.Fatalf("没有精确码时不得建单，实际 %d 笔", len(env.orders.created))
+	}
+}
+
+// TestEPayCreateBusyWhenExactCodeLocked：有精确码但被 pending 订单占锁，
+// 才是真正的「正在支付中」——与「无码」必须可区分，否则运维无法判断该等还是该补码。
+func TestEPayCreateBusyWhenExactCodeLocked(t *testing.T) {
+	service, env := epayV1TestService(t, nil)
+	env.qrcodes.exact[1250] = "https://qr.test/1250"
+	env.locks.taken[1250] = true
+
+	_, err := service.Create(context.Background(), epayV1Input("ORDER-3B", "12.50"))
+	if code, _ := ErrorCodeOf(err); code != CodeOverloaded {
+		t.Fatalf("应返回 CodeOverloaded，实际 code=%v err=%v", code, err)
+	}
+	if msg := err.Error(); !strings.Contains(msg, "正在支付中") || strings.Contains(msg, "暂无可用收款码") {
+		t.Fatalf("有码被占时报错应指向金额占用，实际 %q", msg)
+	}
+	// 只有 1250 有码，1251+ 都没有：不应在无码价位上白占锁。
+	if len(env.locks.attempts) != 1 || env.locks.attempts[0] != 1250 {
+		t.Fatalf("只应尝试占用 1250，实际 %v", env.locks.attempts)
+	}
+	if len(env.orders.created) != 0 {
+		t.Fatalf("全部候选失败时不得建单，实际 %d 笔", len(env.orders.created))
+	}
+}
+
+// TestEPayCreateAlipayTransferSchemeWithoutExactCodes：转账确认单场景（设计 §3.2 的临时拼接兜底）。
+// 配了收款账号后，即使二维码库一个精确码都没有，也能下单：金额锁照占，
+// pay_url 用按订单拼接的转账 scheme（账号+实收金额预填），到账仍按金额精确匹配。
+func TestEPayCreateAlipayTransferSchemeWithoutExactCodes(t *testing.T) {
+	service, env := epayV1TestService(t, map[string]string{
+		setting.AlipayAccountKey: "payee@example.com",
+		setting.AlipayPayURLKey:  "", // 不配任何收款码
+	})
+
+	result, err := service.Create(context.Background(), epayV1Input("ORDER-T1", "12.50"))
+	if err != nil {
+		t.Fatalf("配了收款账号应可下单，实际 err=%v", err)
+	}
+	created := env.orders.created[0]
+	if created.ReallyPriceCents != 1250 {
+		t.Fatalf("应按原价 1250 占锁，实际 %d", created.ReallyPriceCents)
+	}
+	want := payment.AlipayTransferScheme("payee@example.com", "12.50")
+	if want == "" {
+		t.Fatal("测试自身的 scheme 构造不应为空")
+	}
+	if created.PayURL != want {
+		t.Fatalf("pay_url 应为按单拼接的转账 scheme，实际 %q 期望 %q", created.PayURL, want)
+	}
+	if !created.IsAuto {
+		t.Fatal("转账 scheme 无对应收款码，应标记 isAuto")
+	}
+	// 第一遍（精确码）不占锁，第二遍（转账兜底）占 base。
+	if len(env.locks.attempts) != 1 || env.locks.attempts[0] != 1250 {
+		t.Fatalf("占锁尝试应只有 [1250]，实际 %v", env.locks.attempts)
+	}
+	if result.Qrcode != want {
+		t.Fatalf("响应 qrcode 应透传 scheme，实际 %q", result.Qrcode)
+	}
+}
+
+// TestEPayCreatePrefersExactCodeOverTransferScheme：精确码优先级高于转账兜底。
+// 配了账号不影响已导入精确码的既有商户，收款体验不回退。
+func TestEPayCreatePrefersExactCodeOverTransferScheme(t *testing.T) {
+	service, env := epayV1TestService(t, map[string]string{
+		setting.AlipayAccountKey: "payee@example.com",
+	})
+	env.qrcodes.exact[1250] = "https://qr.test/1250"
+
+	if _, err := service.Create(context.Background(), epayV1Input("ORDER-T2", "12.50")); err != nil {
+		t.Fatalf("下单应成功，实际 err=%v", err)
+	}
+	created := env.orders.created[0]
+	if created.PayURL != "https://qr.test/1250" {
+		t.Fatalf("有精确码时应用精确码而非 scheme，实际 %q", created.PayURL)
+	}
+	if created.IsAuto {
+		t.Fatal("精确码不应标记 isAuto")
+	}
+	if created.ReallyPriceCents != 1250 {
+		t.Fatalf("应占用 1250，实际 %d", created.ReallyPriceCents)
+	}
+}
+
+// TestEPayCreateTransferAdvancesPastLockedBase：转账兜底同样遵守金额锁，
+// base 被占用时推进到下一个空闲价位，scheme 金额跟着实收金额走。
+func TestEPayCreateTransferAdvancesPastLockedBase(t *testing.T) {
+	service, env := epayV1TestService(t, map[string]string{
+		setting.AlipayAccountKey: "payee@example.com",
+		setting.AlipayPayURLKey:  "",
+	})
+	env.locks.taken[1250] = true
+
+	if _, err := service.Create(context.Background(), epayV1Input("ORDER-T3", "12.50")); err != nil {
+		t.Fatalf("下单应成功，实际 err=%v", err)
+	}
+	created := env.orders.created[0]
+	if created.ReallyPriceCents != 1251 {
+		t.Fatalf("1250 被占应推进到 1251，实际 %d", created.ReallyPriceCents)
+	}
+	want := payment.AlipayTransferScheme("payee@example.com", "12.51")
+	if created.PayURL != want {
+		t.Fatalf("scheme 金额应取实收 12.51，实际 %q 期望 %q", created.PayURL, want)
+	}
+}
+
+// TestEPayCreateWechatUnaffectedByTransferScheme：转账 scheme 只兜支付宝。
+// 微信没有等价的按单拼接链接，配了支付宝账号也不得让微信订单在无码时蒙混过关。
+func TestEPayCreateWechatUnaffectedByTransferScheme(t *testing.T) {
+	service, env := epayV1TestService(t, map[string]string{
+		setting.AlipayAccountKey: "payee@example.com",
+	})
+	input := epayV1Input("ORDER-T4", "12.50")
+	input.Type = "wxpay"
+
+	_, err := service.Create(context.Background(), input)
+	if code, _ := ErrorCodeOf(err); code != CodeOverloaded {
+		t.Fatalf("微信无精确码应仍返回 CodeOverloaded，实际 code=%v err=%v", code, err)
+	}
+	if msg := err.Error(); !strings.Contains(msg, "暂无可用收款码") {
+		t.Fatalf("微信无码报错应指向二维码配置，实际 %q", msg)
+	}
+	if len(env.locks.attempts) != 0 {
+		t.Fatalf("微信无码不得占用任何金额，实际 %v", env.locks.attempts)
+	}
+	if len(env.orders.created) != 0 {
+		t.Fatalf("微信无码不得建单，实际 %d 笔", len(env.orders.created))
 	}
 }
 

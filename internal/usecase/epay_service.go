@@ -328,6 +328,7 @@ func (s *EPayService) Create(ctx context.Context, input EPayCreateInput) (EPayCr
 		setting.MonitorStateKey,
 		setting.WechatPayURLKey,
 		setting.AlipayPayURLKey,
+		setting.AlipayAccountKey,
 		epayRequireExactCodeKey,
 	})
 	if err != nil {
@@ -337,6 +338,9 @@ func (s *EPayService) Create(ctx context.Context, input EPayCreateInput) (EPayCr
 		return EPayCreateResult{}, fail(CodeMonitorOffline, "收款通道异常")
 	}
 	requireExactCode := exactCodeRequired(settings[epayRequireExactCodeKey])
+	// 支付宝转账确认单可用 = 支付宝 + 配了收款账号。可用时严格等额模式不再要求逐个导入精确码，
+	// 无码价位由按单拼接的 scheme 兜底（见 acquirePriceForEPay）。
+	alipayTransferAvailable := paymentType == payment.Alipay && settings[setting.AlipayAccountKey] != ""
 
 	now := s.clock.Now()
 	orderID, err := s.orderIDs.NewOrderID(now)
@@ -368,7 +372,7 @@ func (s *EPayService) Create(ctx context.Context, input EPayCreateInput) (EPayCr
 				return wrap(CodeDependency, "检查商户订单号失败", findErr)
 			}
 
-			reallyPriceCents, lockErr := s.acquirePriceForEPay(txCtx, orderID, paymentType, priceCents, requireExactCode)
+			reallyPriceCents, lockErr := s.acquirePriceForEPay(txCtx, orderID, paymentType, priceCents, requireExactCode, alipayTransferAvailable)
 			if lockErr != nil {
 				return lockErr
 			}
@@ -492,16 +496,24 @@ func (s *EPayService) Query(ctx context.Context, merchantID int64, outTradeNo st
 //
 // requireExact=false 时直接复用原生 acquirePrice（同一条资金逻辑），
 // 唯一区别是方向写死为 Increase，不读 settings.payQf。
-// requireExact=true 时在「拿锁之前」要求该金额存在精确码：
+// requireExact=true 时优先在「拿锁之前」要求该金额存在精确码：
 // 微调到没有对应收款码的价位，等于让用户扫一个金额不符的码，到账永远匹配不上（设计 §3.2）。
-func (s *EPayService) acquirePriceForEPay(ctx context.Context, orderID string, paymentType payment.Type, baseCents int64, requireExact bool) (int64, error) {
+// alipayTransferAvailable=true（配置了收款账号的支付宝转账确认单场景）时，
+// 没有精确码的候选不再直接跳过：转账 scheme 按单拼接、金额预填，任意价位都能精确到账，
+// 但**精确码仍然优先**——两遍扫描，第一遍只认有码候选，全被占或全无码才进第二遍。
+func (s *EPayService) acquirePriceForEPay(ctx context.Context, orderID string, paymentType payment.Type, baseCents int64, requireExact bool, alipayTransferAvailable bool) (int64, error) {
 	if !requireExact {
 		return s.orders.acquirePrice(ctx, orderID, paymentType, baseCents, epayAdjustIncrease)
 	}
 
-	for _, candidate := range order.CandidateAmounts(baseCents, order.Increase, priceLockAttempts) {
+	candidates := order.CandidateAmounts(baseCents, order.Increase, priceLockAttempts)
+
+	// 第一遍：只尝试有精确码的候选（原有行为，不变）。
+	codeSeen := false
+	for _, candidate := range candidates {
 		switch _, err := s.qrcodes.FindEnabledByAmount(ctx, paymentType, candidate); {
 		case err == nil:
+			codeSeen = true
 		case errors.Is(err, port.ErrNotFound):
 			// 该价位没有精确码：跳过，不要占锁，否则这个金额会被白白占死。
 			continue
@@ -517,8 +529,26 @@ func (s *EPayService) acquirePriceForEPay(ctx context.Context, orderID string, p
 			return candidate, nil
 		}
 	}
-	// 全部候选都没有精确码或都被占用，对商户是同一件事：这个价位现在收不了钱。
-	return 0, fail(CodeOverloaded, "该金额正在支付中，请稍后重试")
+	if alipayTransferAvailable {
+		// 第二遍：转账确认单兜底，任意空闲价位都可占（金额由 scheme 预填，到账仍按金额精确匹配）。
+		for _, candidate := range candidates {
+			acquired, err := s.priceLocks.TryAcquire(ctx, orderID, paymentType, candidate)
+			if err != nil {
+				return 0, wrap(CodeDependency, "占用订单金额失败", err)
+			}
+			if acquired {
+				return candidate, nil
+			}
+		}
+		// 配了账号还全被占用，才是真正的「正在支付中」。
+		return 0, fail(CodeOverloaded, "该金额正在支付中，请稍后重试")
+	}
+	// 没有转账兜底时，两种「收不了钱」的原因对商户都是 code=-1，但文案必须分开：
+	// 一个指向等一等，一个指向去后台补码——混在一句话里会把站长引去查锁表，方向完全错。
+	if codeSeen {
+		return 0, fail(CodeOverloaded, "该金额正在支付中，请稍后重试")
+	}
+	return 0, fail(CodeOverloaded, "该金额暂无可用收款码，请稍后重试或联系站长核对二维码配置")
 }
 
 // validateEPayCreateInput 只做校验与映射，不产生任何副作用（不写库、不占锁）。

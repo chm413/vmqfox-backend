@@ -182,6 +182,7 @@ func (s *OrderService) Create(ctx context.Context, input CreateOrderInput) (Crea
 		setting.ReturnURLKey,
 		setting.WechatPayURLKey,
 		setting.AlipayPayURLKey,
+		setting.AlipayAccountKey,
 		setting.CloseMinutesKey,
 	})
 	if err != nil {
@@ -582,6 +583,16 @@ func (s *OrderService) resolvePayURL(ctx context.Context, paymentType payment.Ty
 		method = "微信"
 	}
 	if settings[key] == "" {
+		// 支付宝转账确认单兜底：没配任何收款码但配了收款账号，按订单临时拼接 scheme。
+		// 转账确认单天然支持任意金额（账号+金额预填），不需要逐个导入精确码。
+		if paymentType == payment.Alipay {
+			if scheme := payment.AlipayTransferScheme(
+				settings[setting.AlipayAccountKey],
+				order.FormatCents(amountCents),
+			); scheme != "" {
+				return scheme, true, nil
+			}
+		}
 		return "", false, fail(CodeConfiguration, "暂无可用支付二维码，请在后台【系统设置】或【"+method+"二维码】中配置")
 	}
 	return settings[key], true, nil
