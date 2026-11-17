@@ -13,8 +13,64 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { Plus, Store, KeyRound, Pencil, ShieldCheck, AlertTriangle } from 'lucide-react'
+import { Plus, Store, KeyRound, Pencil, ShieldCheck, AlertTriangle, Plug } from 'lucide-react'
 import { toast } from 'sonner'
+
+/**
+ * 网关对外地址。接入方后台（独角数卡/彩虹等）第一个要填的就是「易支付接口地址」，
+ * 填错了表现为「签名错误」或「返回非 JSON」，是最常见的对接事故。
+ *
+ * 默认取当前访问地址（管理台与网关同源）；但管理台经常是走内网 IP 或反代访问的，
+ * 那时 origin 不是接入方能访问的公网域名，所以允许手工改并持久化。
+ */
+const GATEWAY_BASE_STORAGE = 'vmq.gatewayBase'
+
+const loadGatewayBase = (): string => {
+  try {
+    const saved = localStorage.getItem(GATEWAY_BASE_STORAGE)
+    if (saved) return saved
+  } catch {
+    // 隐私模式下 localStorage 会抛异常，退回 origin 即可。
+  }
+  return window.location.origin
+}
+
+const saveGatewayBase = (value: string) => {
+  try {
+    localStorage.setItem(GATEWAY_BASE_STORAGE, value)
+  } catch {
+    // 忽略：存不下不影响本次会话使用。
+  }
+}
+
+/** 拼交接文本：运营复制一次就能整段发给接入方，不用来回凑字段。 */
+const buildAccessText = (item: MerchantItem, base: string, publicKey: string): string => {
+  const lines = [
+    '【EPay 接入信息】',
+    `接口地址：${base}/`,
+    `商户ID（pid）：${item.merchantNo}`,
+    '下单端点：POST /mapi.php（API 下单，返回 JSON）；GET /submit.php（页面跳转）',
+  ]
+  const keyNote = '商户密钥：创建/轮换时一次性下发，服务端不保存明文。遗失请在商户管理里点钥匙图标重新轮换（旧配置会立即失效）。'
+  if (item.v1Enabled && !item.v2Enabled) {
+    lines.push('签名方式：MD5（EPay V1）', keyNote)
+  } else if (item.v2Enabled && !item.v1Enabled) {
+    lines.push(
+      '签名方式：RSA2（SHA256withRSA，双向签名）',
+      '时间戳：下单必须带 10 位秒级 timestamp，与网关偏差不得超过 300 秒',
+      '平台公钥（用于验证网关响应与回调签名）：',
+      publicKey || '（公钥加载失败，请在商户管理里点盾牌图标重新导出）',
+    )
+  } else {
+    lines.push(
+      '可用协议：V1（MD5）/ V2（RSA2）二选一',
+      keyNote,
+      '平台公钥（V2 用，验证网关响应与回调签名）：',
+      publicKey || '（公钥加载失败，请在商户管理里点盾牌图标重新导出）',
+    )
+  }
+  return lines.join('\n')
+}
 
 /**
  * 一次性密钥弹窗的载荷。
@@ -67,6 +123,34 @@ export const MerchantsView: React.FC = () => {
 
   // 一次性密钥 / 公钥展示
   const [secret, setSecret] = useState<SecretPayload | null>(null)
+
+  // 接入信息（交接给接入方用的汇总面板）
+  const [infoTarget, setInfoTarget] = useState<MerchantItem | null>(null)
+  /**
+   * 公钥连商户 id 一起存：慢请求回来时用户可能已经切到别的商户，
+   * 只存字符串会把 A 的公钥显示在 B 的面板上。
+   */
+  const [infoKey, setInfoKey] = useState<{ id: number; pem: string } | null>(null)
+
+  const [gatewayBase, setGatewayBase] = useState<string>(loadGatewayBase)
+
+  const updateGatewayBase = (value: string) => {
+    setGatewayBase(value)
+    saveGatewayBase(value)
+  }
+
+  const openInfo = async (item: MerchantItem) => {
+    setInfoTarget(item)
+    if (!item.v2Enabled) return
+    try {
+      const result = await merchantApi.publicKey(item.id)
+      setInfoKey({ id: item.id, pem: result.publicKey })
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '获取平台公钥失败')
+    }
+  }
+
+  const infoPublicKey = infoKey && infoTarget && infoKey.id === infoTarget.id ? infoKey.pem : ''
 
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ['merchants'] })
 
@@ -298,6 +382,15 @@ export const MerchantsView: React.FC = () => {
                             <ShieldCheck className="size-3.5" />
                           </Button>
                         )}
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="h-8 px-2 text-xs"
+                          onClick={() => void openInfo(item)}
+                          title="接入信息（交接给接入方）"
+                        >
+                          <Plug className="size-3.5" />
+                        </Button>
                       </div>
                     </TableCell>
                   </TableRow>
@@ -532,6 +625,16 @@ export const MerchantsView: React.FC = () => {
               协议 <span className="text-foreground">{protocolLabel(secret?.protocol ?? 0)}</span>
             </div>
 
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-muted-foreground">
+                接口地址（接入方后台的「易支付接口地址」）
+              </label>
+              <div className="flex items-center gap-2">
+                <Input readOnly value={`${gatewayBase}/`} className="font-mono text-xs" />
+                <CopyButton text={`${gatewayBase}/`} label="接口地址" />
+              </div>
+            </div>
+
             {secret?.secret && (
               <div className="space-y-1.5">
                 <label className="text-xs font-medium text-muted-foreground">
@@ -566,6 +669,94 @@ export const MerchantsView: React.FC = () => {
 
             <div className="flex justify-end">
               <Button onClick={() => setSecret(null)}>我已保存，关闭</Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* 接入信息：把「接口地址 + 商户号 + 协议 + 公钥」凑成一屏，交接给接入方不用来回翻页面 */}
+      <Dialog open={!!infoTarget} onOpenChange={(open) => !open && setInfoTarget(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>接入信息 · {infoTarget?.merchantNo}</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-4 py-2">
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-muted-foreground">
+                接口地址（接入方后台的「易支付接口地址」）
+              </label>
+              <div className="flex items-center gap-2">
+                <Input
+                  value={gatewayBase}
+                  onChange={(e) => updateGatewayBase(e.target.value.trim())}
+                  className="font-mono text-xs"
+                />
+                <CopyButton text={`${gatewayBase}/`} label="接口地址" />
+              </div>
+              <p className="text-[11px] text-muted-foreground">
+                默认取当前访问地址。管理台若经内网 IP / 反代访问，请改成接入方实际能访问的公网域名。
+              </p>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-muted-foreground">商户ID（pid）</label>
+              <div className="flex items-center gap-2">
+                <Input readOnly value={infoTarget?.merchantNo ?? ''} className="font-mono text-xs" />
+                <CopyButton text={infoTarget?.merchantNo ?? ''} label="商户号" />
+              </div>
+              <p className="text-[11px] text-muted-foreground">
+                下单参数 <code>pid</code> 填这一串。它是「M + 13 位随机字符」，不是纯数字，按原样传即可。
+              </p>
+            </div>
+
+            <div className="text-xs text-muted-foreground">
+              协议 <span className="text-foreground">{protocolLabel(infoTarget?.v2Enabled ? 2 : 1)}</span>
+              {infoTarget?.v1Enabled && <span className="mx-2">·</span>}
+              {infoTarget?.v1Enabled && <span className="text-foreground">V1 已开通</span>}
+              {infoTarget?.v2Enabled && <span className="mx-2">·</span>}
+              {infoTarget?.v2Enabled && <span className="text-foreground">V2 已开通</span>}
+            </div>
+
+            {infoTarget?.v2Enabled && (
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-muted-foreground">
+                  平台公钥（验证网关响应与回调签名，可反复导出）
+                </label>
+                <textarea
+                  readOnly
+                  value={infoPublicKey || '加载中...'}
+                  rows={7}
+                  className="w-full rounded-xl border border-border bg-muted/40 p-3 font-mono text-[10px] leading-relaxed"
+                />
+              </div>
+            )}
+
+            {infoTarget?.v1Enabled && (
+              <div className="flex items-start gap-2 rounded-2xl bg-amber-500/10 border border-amber-500/20 p-3">
+                <KeyRound className="size-4 text-amber-600 shrink-0 mt-0.5" />
+                <p className="text-[11px] leading-relaxed text-foreground">
+                  V1 共享密钥只在创建 / 轮换时展示一次，服务端不保存明文。
+                  交接时拿不到就点列表里的钥匙图标重新轮换（旧配置会立即失效）。
+                </p>
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2">
+              <CopyButton
+                text={infoTarget ? buildAccessText(infoTarget, gatewayBase, infoPublicKey) : ''}
+                label="接入信息"
+              />
+              <Button
+                variant="outline"
+                onClick={() => {
+                  const target = infoTarget
+                  setInfoTarget(null)
+                  if (target) openRotate(target)
+                }}
+              >
+                轮换密钥
+              </Button>
+              <Button onClick={() => setInfoTarget(null)}>关闭</Button>
             </div>
           </div>
         </DialogContent>
