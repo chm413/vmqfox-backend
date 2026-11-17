@@ -78,6 +78,23 @@ func TestAlipayTransferSchemeUsesReallyPrice(t *testing.T) {
 	}
 }
 
+// TestAlipayAccountView 锁定收款账号口径：仅支付宝订单且配置了账号时返回账号，
+// 供收银台在「无码转账」订单的桌面端/扫码失败兜底里展示。非支付宝或未配置一律回空。
+func TestAlipayAccountView(t *testing.T) {
+	service := &OrderService{settings: alipayAccountSettings{account: "pay@example.com"}}
+	if got := service.alipayAccount(context.Background(), order.Order{Type: payment.Alipay}); got != "pay@example.com" {
+		t.Fatalf("支付宝订单应返回收款账号，实际 %q", got)
+	}
+	if got := service.alipayAccount(context.Background(), order.Order{Type: payment.Wechat}); got != "" {
+		t.Fatalf("非支付宝订单不得返回收款账号，实际 %q", got)
+	}
+
+	noAccount := &OrderService{settings: alipayAccountSettings{account: ""}}
+	if got := noAccount.alipayAccount(context.Background(), order.Order{Type: payment.Alipay}); got != "" {
+		t.Fatalf("未配置收款账号时必须回空串，实际 %q", got)
+	}
+}
+
 // TestAlipayTransferSchemeFallsBackToQR 锁定两个兜底：非支付宝订单、未配置账号。
 // 这两种情况必须回空串——返回半成品链接会让收银台跳到一个空白页。
 func TestAlipayTransferSchemeFallsBackToQR(t *testing.T) {

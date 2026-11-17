@@ -91,7 +91,12 @@ export const PaymentView: React.FC<PaymentViewProps> = ({ publicToken }) => {
 
   // 转账确认单仅在支付宝订单且后台配置了收款账号时可用；为空时行为与改造前完全一致。
   const scheme = order.alipayScheme?.trim() || ''
+  const account = order.alipayAccount?.trim() || ''
   const canDeepLink = !!scheme
+  // 转账兜底订单不落收款码（payUrl 为空）；历史脏数据里 pay_url 可能是 alipays:// 深链，
+  // 同样不能当二维码渲染——深链扫不出码，渲染出来是一张废码。
+  const rawPayUrl = (order.payUrl || '').trim()
+  const hasScannableCode = rawPayUrl !== '' && !rawPayUrl.startsWith('alipays://')
   const inWeChat = isWeChatBrowser()
   const onMobile = isMobileDevice()
 
@@ -149,7 +154,7 @@ export const PaymentView: React.FC<PaymentViewProps> = ({ publicToken }) => {
               {inWeChat ? (
                 <div className="text-xs leading-relaxed text-amber-700 dark:text-amber-400 bg-amber-500/10 border border-amber-500/25 rounded-2xl px-3 py-2.5">
                   微信内无法直接打开支付宝。请点右上角 <b>⋯</b> 选择「在浏览器中打开」，
-                  再点付款按钮；也可直接扫描下方二维码。
+                  再点付款按钮{hasScannableCode ? '；也可直接扫描下方二维码' : '；或按下方收款账号手动转账'}。
                 </div>
               ) : onMobile ? (
                 <div className="space-y-2">
@@ -159,26 +164,41 @@ export const PaymentView: React.FC<PaymentViewProps> = ({ publicToken }) => {
                   </Button>
                   {schemeMissed && (
                     <p className="text-xs text-amber-600 dark:text-amber-400 text-center">
-                      未能打开支付宝，请确认已安装支付宝 App，或使用下方二维码支付
+                      未能打开支付宝，请确认已安装支付宝 App
+                      {hasScannableCode ? '，或使用下方二维码支付' : '，或按下方收款账号手动转账'}
                     </p>
                   )}
                 </div>
               ) : (
                 <div className="text-xs text-center text-muted-foreground bg-muted/40 border border-border/60 rounded-2xl px-3 py-2.5">
-                  当前为桌面浏览器，一键付款需在手机上打开本页面；也可直接扫码支付
+                  当前为桌面浏览器，一键付款需在手机上打开本页面
+                  {hasScannableCode ? '；也可直接扫码支付' : '；也可按下方收款账号手动转账'}
                 </div>
               )}
             </div>
           )}
 
-          {/* 二维码展示区：任何情况下都保留，作为一键付款失败时的兜底 */}
+          {/* 二维码展示区：有可扫的收款码才渲染；转账兜底订单给出账号+金额手动转账指引 */}
           <div className="py-2">
-            {order.payUrl ? (
+            {hasScannableCode ? (
               <QRCodeView
-                url={order.payUrl}
+                url={rawPayUrl}
                 size={210}
                 payType={order.payType}
               />
+            ) : canDeepLink && account ? (
+              <div className="w-full max-w-[280px] rounded-2xl border border-blue-500/25 bg-blue-500/5 p-4 text-center space-y-1.5">
+                <div className="text-xs text-muted-foreground">支付宝转账收款（无收款码，请手动转账）</div>
+                <div className="text-sm font-semibold text-foreground break-all">
+                  收款账号：<span className="font-mono">{account}</span>
+                </div>
+                <div className="text-xs text-muted-foreground">
+                  转账金额：<span className="font-mono font-semibold text-foreground">¥{order.reallyPrice}</span>
+                </div>
+                <div className="text-[11px] text-muted-foreground leading-relaxed">
+                  请在手机支付宝「转账 → 转账到支付宝账户」中完成，到账后自动核销
+                </div>
+              </div>
             ) : (
               <div className="size-52 bg-muted/60 rounded-2xl flex items-center justify-center text-xs text-muted-foreground">
                 未获取到有效收款码

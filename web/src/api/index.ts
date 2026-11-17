@@ -232,6 +232,10 @@ export interface PublicOrderInfo {
    * 为空表示未配置收款账号或非支付宝订单，此时退回二维码扫码。
    */
   alipayScheme?: string
+  /**
+   * 收款方支付宝账号，仅转账确认单订单非空，供桌面端/扫码失败时手动转账兜底展示。
+   */
+  alipayAccount?: string
 }
 
 export interface CreateOrderResult {

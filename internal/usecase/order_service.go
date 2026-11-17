@@ -52,6 +52,9 @@ type OrderView struct {
 	// AlipayScheme 是支付宝转账确认单深度链接；仅当支付方式为支付宝且后台
 	// 配置了收款账号时非空，其余情况为空串，收银台据此退回二维码扫码。
 	AlipayScheme string
+	// AlipayAccount 是收款方支付宝账号，仅支付宝订单且配置了收款账号时非空。
+	// 收银台在「无码转账」订单的桌面端/扫码失败兜底里展示，让付款人能手动转账。
+	AlipayAccount string
 }
 
 type ListOrdersInput struct {
@@ -313,7 +316,21 @@ func (s *OrderService) Get(ctx context.Context, publicToken string) (OrderView, 
 	}
 	view := orderView(value, minutes, s.clock.Now())
 	view.AlipayScheme = s.alipayTransferScheme(ctx, value)
+	view.AlipayAccount = s.alipayAccount(ctx, value)
 	return view, nil
+}
+
+// alipayAccount 返回收款方支付宝账号，仅支付宝订单返回，其余为空。
+// 与 alipayTransferScheme 共用同一读取路径，保证「有 scheme 必有账号」一致。
+func (s *OrderService) alipayAccount(ctx context.Context, value order.Order) string {
+	if value.Type != payment.Alipay {
+		return ""
+	}
+	account, err := s.settings.Get(ctx, setting.AlipayAccountKey)
+	if err != nil {
+		return ""
+	}
+	return account
 }
 
 // alipayTransferScheme 生成支付宝转账确认单链接，金额取实付金额（reallyPrice）——
@@ -584,14 +601,11 @@ func (s *OrderService) resolvePayURL(ctx context.Context, paymentType payment.Ty
 	}
 	if settings[key] == "" {
 		// 支付宝转账确认单兜底：没配任何收款码但配了收款账号，按订单临时拼接 scheme。
-		// 转账确认单天然支持任意金额（账号+金额预填），不需要逐个导入精确码。
-		if paymentType == payment.Alipay {
-			if scheme := payment.AlipayTransferScheme(
-				settings[setting.AlipayAccountKey],
-				order.FormatCents(amountCents),
-			); scheme != "" {
-				return scheme, true, nil
-			}
+		// 注意：scheme 是 alipays:// 深链，**不能**写进 pay_url —— 收银台二维码区与 EPay 的
+		// qrcode 字段都会把它当成二维码内容渲染，而深链扫不出二维码，会得到一张废码。
+		// 转账入口由收银台独立用 order.alipayScheme 生成，这里 pay_url 保持为空即可。
+		if paymentType == payment.Alipay && settings[setting.AlipayAccountKey] != "" {
+			return "", true, nil
 		}
 		return "", false, fail(CodeConfiguration, "暂无可用支付二维码，请在后台【系统设置】或【"+method+"二维码】中配置")
 	}

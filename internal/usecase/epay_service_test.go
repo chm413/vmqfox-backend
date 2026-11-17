@@ -414,8 +414,9 @@ func TestEPayCreateBusyWhenExactCodeLocked(t *testing.T) {
 }
 
 // TestEPayCreateAlipayTransferSchemeWithoutExactCodes：转账确认单场景（设计 §3.2 的临时拼接兜底）。
-// 配了收款账号后，即使二维码库一个精确码都没有，也能下单：金额锁照占，
-// pay_url 用按订单拼接的转账 scheme（账号+实收金额预填），到账仍按金额精确匹配。
+// 配了收款账号后，即使二维码库一个精确码都没有，也能下单：金额锁照占。
+// 关键：scheme 是 alipays:// 深链，**不得**写进 pay_url（会被收银台/EPay 当成二维码渲染成废码）；
+// 转账入口由收银台独立生成，这里 pay_url 与 qrcode 都必须留空。
 func TestEPayCreateAlipayTransferSchemeWithoutExactCodes(t *testing.T) {
 	service, env := epayV1TestService(t, map[string]string{
 		setting.AlipayAccountKey: "payee@example.com",
@@ -430,22 +431,18 @@ func TestEPayCreateAlipayTransferSchemeWithoutExactCodes(t *testing.T) {
 	if created.ReallyPriceCents != 1250 {
 		t.Fatalf("应按原价 1250 占锁，实际 %d", created.ReallyPriceCents)
 	}
-	want := payment.AlipayTransferScheme("payee@example.com", "12.50")
-	if want == "" {
-		t.Fatal("测试自身的 scheme 构造不应为空")
-	}
-	if created.PayURL != want {
-		t.Fatalf("pay_url 应为按单拼接的转账 scheme，实际 %q 期望 %q", created.PayURL, want)
+	if created.PayURL != "" {
+		t.Fatalf("转账兜底订单的 pay_url 必须为空（深链不能当二维码），实际 %q", created.PayURL)
 	}
 	if !created.IsAuto {
-		t.Fatal("转账 scheme 无对应收款码，应标记 isAuto")
+		t.Fatal("转账兜底订单无收款码，应标记 isAuto")
+	}
+	if result.Qrcode != "" {
+		t.Fatalf("转账兜底订单的 qrcode 必须为空（深链不能当二维码），实际 %q", result.Qrcode)
 	}
 	// 第一遍（精确码）不占锁，第二遍（转账兜底）占 base。
 	if len(env.locks.attempts) != 1 || env.locks.attempts[0] != 1250 {
 		t.Fatalf("占锁尝试应只有 [1250]，实际 %v", env.locks.attempts)
-	}
-	if result.Qrcode != want {
-		t.Fatalf("响应 qrcode 应透传 scheme，实际 %q", result.Qrcode)
 	}
 }
 
@@ -488,9 +485,8 @@ func TestEPayCreateTransferAdvancesPastLockedBase(t *testing.T) {
 	if created.ReallyPriceCents != 1251 {
 		t.Fatalf("1250 被占应推进到 1251，实际 %d", created.ReallyPriceCents)
 	}
-	want := payment.AlipayTransferScheme("payee@example.com", "12.51")
-	if created.PayURL != want {
-		t.Fatalf("scheme 金额应取实收 12.51，实际 %q 期望 %q", created.PayURL, want)
+	if created.PayURL != "" {
+		t.Fatalf("转账兜底订单 pay_url 必须为空，实际 %q", created.PayURL)
 	}
 }
 

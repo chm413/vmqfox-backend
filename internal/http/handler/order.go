@@ -84,6 +84,8 @@ type PublicOrderView struct {
 	// AlipayScheme 为支付宝转账确认单深度链接；为空表示未配置收款账号或非支付宝订单，
 	// 收银台据此退回二维码扫码。
 	AlipayScheme string `json:"alipayScheme"`
+	// AlipayAccount 为收款方支付宝账号，仅在转账确认单订单里非空，供桌面端/扫码失败兜底展示。
+	AlipayAccount string `json:"alipayAccount"`
 }
 
 type CreateOrderResponse struct {
@@ -448,6 +450,7 @@ func apiOrderViewData(result usecase.OrderView) PublicOrderView {
 		CreatedAt:        value.CreatedAt.Unix(),
 		RemainingSeconds: result.RemainingSeconds,
 		AlipayScheme:     result.AlipayScheme,
+		AlipayAccount:    result.AlipayAccount,
 	}
 }
 
