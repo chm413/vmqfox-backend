@@ -78,11 +78,8 @@ export const SettingsView: React.FC = () => {
   const [formData, setFormData] = useState<Partial<SystemSettings>>({
     user: '',
     pass: '',
-    notifyUrl: '',
-    returnUrl: '',
     key: '',
     close: '5',
-    payQf: '1',
     wxpay: '',
     zfbpay: '',
     alipayAccount: '',
@@ -93,11 +90,8 @@ export const SettingsView: React.FC = () => {
       setFormData({
         user: data.user || '',
         pass: '',
-        notifyUrl: data.notifyUrl || '',
-        returnUrl: data.returnUrl || '',
         key: data.key || '',
         close: data.close || '5',
-        payQf: data.payQf || '1',
         wxpay: data.wxpay || '',
         zfbpay: data.zfbpay || '',
         alipayAccount: data.alipayAccount || '',
@@ -144,7 +138,7 @@ export const SettingsView: React.FC = () => {
               </div>
               <div>
                 <CardTitle className="text-base">全局核心配置</CardTitle>
-                <p className="text-xs text-muted-foreground mt-0.5">修改商户通信密钥、回调地址与收款策略</p>
+                <p className="text-xs text-muted-foreground mt-0.5">修改通讯密钥、订单有效期与收款配置</p>
               </div>
             </div>
             <Button type="submit" disabled={updateMutation.isPending} className="gap-1.5 rounded-2xl">
@@ -154,14 +148,14 @@ export const SettingsView: React.FC = () => {
           </CardHeader>
 
           <CardContent className="p-0 space-y-5">
-            {/* 商户通讯密钥 */}
+            {/* 通讯密钥 */}
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">
                 <label className="text-xs font-medium text-muted-foreground flex items-center gap-1">
-                  <Key className="size-3.5 text-primary" /> 商户通讯密钥 (Key)
+                  <Key className="size-3.5 text-primary" /> 通讯密钥 (Key)
                 </label>
                 <div className="flex items-center gap-1">
-                  <CopyButton text={formData.key || ''} label="商户 Key" />
+                  <CopyButton text={formData.key || ''} label="通讯密钥" />
                   <Button
                     type="button"
                     variant="ghost"
@@ -177,32 +171,15 @@ export const SettingsView: React.FC = () => {
               <Input
                 value={formData.key}
                 onChange={(e) => setFormData({ ...formData, key: e.target.value })}
-                placeholder="用于与监控端及商户系统进行签名验证的密钥"
+                placeholder="用于挂机端心跳与到账推送的签名密钥"
                 className="font-mono text-xs"
               />
+              <p className="text-xs text-muted-foreground">
+                仅用于挂机端心跳/到账推送签名；商户密钥在商户管理里。
+              </p>
             </div>
 
-            {/* 异步通知与同步跳转 URL */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium text-muted-foreground">全局默认异步通知 URL (Notify URL)</label>
-                <Input
-                  value={formData.notifyUrl}
-                  onChange={(e) => setFormData({ ...formData, notifyUrl: e.target.value })}
-                  placeholder="http://..."
-                />
-              </div>
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium text-muted-foreground">全局默认同步跳转 URL (Return URL)</label>
-                <Input
-                  value={formData.returnUrl}
-                  onChange={(e) => setFormData({ ...formData, returnUrl: e.target.value })}
-                  placeholder="http://..."
-                />
-              </div>
-            </div>
-
-            {/* 超时与加减价 */}
+            {/* 订单超时 */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="space-y-1.5">
                 <label className="text-xs font-medium text-muted-foreground">订单超时自动关闭 (分钟)</label>
@@ -213,35 +190,26 @@ export const SettingsView: React.FC = () => {
                   placeholder="默认 5 分钟"
                 />
               </div>
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium text-muted-foreground">金额区分策略 (payQf)</label>
-                <select
-                  value={formData.payQf}
-                  onChange={(e) => setFormData({ ...formData, payQf: e.target.value })}
-                  className="flex h-10 w-full rounded-2xl border border-input bg-background/80 px-3.5 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                >
-                  <option value="1">递增区分金额 (+0.01, +0.02...)</option>
-                  <option value="2">递减区分金额 (-0.01, -0.02...)</option>
-                </select>
-              </div>
             </div>
 
-            {/* 默认兜底收款码 */}
+            {/* 微信/支付宝收款码 */}
             <div className="pt-4 border-t border-border/60">
               <div className="text-xs font-semibold text-foreground mb-1 flex items-center gap-1.5">
-                <QrCode className="size-3.5 text-primary" /> 默认收款码（兜底）
+                <QrCode className="size-3.5 text-primary" /> 微信/支付宝收款码
               </div>
-              <p className="text-xs text-muted-foreground mb-3">码库中没有匹配的固定金额码或通用码时使用</p>
+              <p className="text-xs text-muted-foreground mb-3">
+                全站共用一张，支付宝可留空并用下面的收款账号走转账确认单
+              </p>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <FallbackQrField
-                  label="微信默认收款码 (wxpay)"
+                  label="微信收款码 (wxpay)"
                   payType={1}
                   placeholder="wxp://..."
                   value={formData.wxpay || ''}
                   onChange={(value) => setFormData((prev) => ({ ...prev, wxpay: value }))}
                 />
                 <FallbackQrField
-                  label="支付宝默认收款码 (zfbpay)"
+                  label="支付宝收款码 (zfbpay)"
                   payType={2}
                   placeholder="https://qr.alipay.com/..."
                   value={formData.zfbpay || ''}

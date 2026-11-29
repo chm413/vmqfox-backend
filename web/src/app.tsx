@@ -8,7 +8,6 @@ import { MerchantsView } from '@/views/merchants'
 import { QrcodesView } from '@/views/qrcodes'
 import { MonitorView } from '@/views/monitor'
 import { SettingsView } from '@/views/settings'
-import { TestOrderView } from '@/views/test-order'
 import { ApiDocView } from '@/views/api-doc'
 import { PaymentView } from '@/views/payment'
 import { PaymentResultView } from '@/views/payment/result'
@@ -39,8 +38,6 @@ export const App: React.FC = () => {
         setCurrentTab('monitor')
       } else if (hash === '#/settings' || hash === '#/systemSettings') {
         setCurrentTab('settings')
-      } else if (hash === '#/testOrder' || hash === '#/test-order') {
-        setCurrentTab('test-order')
       } else if (hash === '#/api' || hash === '#/api-doc') {
         setCurrentTab('api-doc')
       } else {
@@ -62,7 +59,6 @@ export const App: React.FC = () => {
     else if (tab === 'alipay-qrcodes') window.location.hash = '#/qrcodes/alipay'
     else if (tab === 'monitor') window.location.hash = '#/monitor'
     else if (tab === 'settings') window.location.hash = '#/settings'
-    else if (tab === 'test-order') window.location.hash = '#/test-order'
     else if (tab === 'api-doc') window.location.hash = '#/api-doc'
   }
 
@@ -93,7 +89,6 @@ export const App: React.FC = () => {
       {currentTab === 'alipay-qrcodes' && <QrcodesView type="alipay" />}
       {currentTab === 'monitor' && <MonitorView />}
       {currentTab === 'settings' && <SettingsView />}
-      {currentTab === 'test-order' && <TestOrderView />}
       {currentTab === 'api-doc' && <ApiDocView />}
     </AppShell>
   )

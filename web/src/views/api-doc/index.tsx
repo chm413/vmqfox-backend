@@ -1,13 +1,15 @@
 import React from 'react'
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card'
-import { BookOpen, Code2, ShieldAlert, Webhook, ArrowLeftRight, Store } from 'lucide-react'
+import { BookOpen, Store, ShieldAlert } from 'lucide-react'
 
 /**
  * 商户对接文档。
+ *
+ * VMQ 原生下单/回调协议已下线：平台只对接 EPay 商户，文档只保留 EPay V1/V2。
  * 内容必须与 Go 侧实现保持一致：
- *  - 建单签名域见 internal/domain/payment.CreateSignV2
- *  - 回调与回跳签名域见 internal/domain/payment.CallbackSignV2
- *  - 公开收银台路由见 internal/http/router.go
+ *  - EPay 签名与字段见 internal/domain/epay
+ *  - 三入口与回调投递见 internal/usecase/epay_service.go / notification_service.go
+ *  - 收银台公开令牌路由见 internal/http/router.go
  */
 export const ApiDocView: React.FC = () => {
   return (
@@ -19,113 +21,19 @@ export const ApiDocView: React.FC = () => {
               <BookOpen className="size-4" />
             </div>
             <div>
-              <CardTitle className="text-base">VMQ API 协议对接文档</CardTitle>
-              <p className="text-xs text-muted-foreground mt-0.5">商户系统发起支付与接收异步回调指南</p>
+              <CardTitle className="text-base">EPay 商户接入文档</CardTitle>
+              <p className="text-xs text-muted-foreground mt-0.5">
+                平台只提供 EPay 接口；VMQ 原生下单协议已下线
+              </p>
             </div>
           </div>
         </CardHeader>
 
         <CardContent className="p-0 space-y-6 text-sm">
-          {/* 1. 创建订单 */}
+          {/* 1. EPay V1 */}
           <div className="space-y-3">
             <h3 className="font-bold text-foreground flex items-center gap-1.5">
-              <Code2 className="size-4 text-primary" /> 1. 创建订单接口
-            </h3>
-            <div className="p-3 bg-muted/40 rounded-2xl border border-border/70 font-mono text-xs">
-              <span className="text-emerald-600 dark:text-emerald-400 font-bold">POST</span> /api/order/create
-            </div>
-            <div className="text-xs text-muted-foreground leading-relaxed space-y-1.5">
-              <div>
-                请求参数：<code>payId</code>（商户唯一订单号）、<code>type</code>（1 微信 / 2 支付宝）、
-                <code>price</code>（金额，两位小数字符串）、<code>param</code>（自定义透传参数）、
-                <code>notifyUrl</code>、<code>returnUrl</code>、<code>sign</code>。
-              </div>
-              <div>
-                <code>notifyUrl</code> 与 <code>returnUrl</code> 留空时使用后台系统设置中的默认值，
-                但签名必须按<b>实际提交的值</b>计算：留空即以空字符串参与签名。
-              </div>
-              <div>
-                响应 <code>data</code> 包含 <code>publicToken</code> 与 <code>redirectUrl</code>；
-                请引导买家访问 <code>redirectUrl</code>，不要自行拼接内部订单号。
-                传入 <code>isHtml=1</code> 时后端直接返回跳转页面。
-              </div>
-            </div>
-          </div>
-
-          {/* 2. 签名算法 */}
-          <div className="space-y-3">
-            <h3 className="font-bold text-foreground flex items-center gap-1.5">
-              <ShieldAlert className="size-4 text-amber-500" /> 2. V2 签名算法 (HMAC-SHA-256)
-            </h3>
-            <div className="p-4 bg-muted/50 rounded-2xl border border-border/70 space-y-2 font-mono text-xs leading-relaxed">
-              <div className="text-muted-foreground">// 建单签名域，字段顺序固定，密钥不拼入明文</div>
-              <div className="text-primary font-semibold break-all">
-                canonical = "payId=" + payId + "&amp;param=" + param + "&amp;type=" + type
-                + "&amp;price=" + price + "&amp;notifyUrl=" + notifyUrl + "&amp;returnUrl=" + returnUrl
-              </div>
-              <div>sign = HMAC_SHA256(canonical, key) 的小写十六进制</div>
-            </div>
-            <div className="p-3 rounded-2xl bg-amber-500/10 border border-amber-500/20 text-xs text-amber-700 dark:text-amber-400 leading-relaxed">
-              注意区分两套「v1」：这里指 <b>VMQ 原生协议</b>的旧版 MD5 签名
-              （<code>payId + param + type + price + key</code>），已停止受理，服务端会返回明确的升级提示；
-              下文第 5 节的 <b>EPay V1</b> 是另一套协议（独角数卡兼容，MD5 规则不同），两者互不影响。
-            </div>
-          </div>
-
-          {/* 3. 异步回调 */}
-          <div className="space-y-3">
-            <h3 className="font-bold text-foreground flex items-center gap-1.5">
-              <Webhook className="size-4 text-primary" /> 3. 异步通知回调 (Webhook)
-            </h3>
-            <div className="text-xs text-muted-foreground leading-relaxed space-y-1.5">
-              <div>
-                买家付款后，系统向 <code>notifyUrl</code> 推送
-                <code>payId</code>、<code>param</code>、<code>type</code>、<code>price</code>、
-                <code>reallyPrice</code> 与 <code>sign</code>。
-                商户处理成功后必须返回纯文本 <code>success</code>，其它响应视为失败并进入重试。
-              </div>
-              <div>
-                回调 <code>payId</code> 是<b>商户订单号</b>，请以它为对账主键。
-              </div>
-              <div>
-                出站通知默认只允许 <code>https</code> 且拒绝内网地址，请确保回调地址为公网可达的 HTTPS。
-              </div>
-            </div>
-            <div className="p-4 bg-muted/50 rounded-2xl border border-border/70 space-y-2 font-mono text-xs leading-relaxed">
-              <div className="text-muted-foreground">// 回调与同步回跳共用同一签名域</div>
-              <div className="text-primary font-semibold break-all">
-                canonical = "payId=" + payId + "&amp;param=" + param + "&amp;type=" + type
-                + "&amp;price=" + price + "&amp;reallyPrice=" + reallyPrice
-              </div>
-              <div>sign = HMAC_SHA256(canonical, key) 的小写十六进制</div>
-            </div>
-          </div>
-
-          {/* 4. 收银台与回跳 */}
-          <div className="space-y-3">
-            <h3 className="font-bold text-foreground flex items-center gap-1.5">
-              <ArrowLeftRight className="size-4 text-primary" /> 4. 收银台查询与同步回跳
-            </h3>
-            <div className="p-3 bg-muted/40 rounded-2xl border border-border/70 font-mono text-xs space-y-1">
-              <div>GET /api/order/get/&#123;publicToken&#125;</div>
-              <div>GET /api/order/check/&#123;publicToken&#125;</div>
-              <div>GET /api/order/return-url/&#123;publicToken&#125;</div>
-            </div>
-            <div className="text-xs text-muted-foreground leading-relaxed space-y-1.5">
-              <div>
-                <code>publicToken</code> 是高熵随机凭据，只能放在路径中，不要写入日志或第三方统计。
-              </div>
-              <div>
-                回跳地址只能通过 <code>return-url</code> 接口获取，且服务端仅在订单已支付时才签发；
-                公开订单响应本身不包含回跳地址、透传参数与通知地址。
-              </div>
-            </div>
-          </div>
-
-          {/* 5. EPay 商户接入 */}
-          <div className="space-y-3">
-            <h3 className="font-bold text-foreground flex items-center gap-1.5">
-              <Store className="size-4 text-primary" /> 5. EPay 商户接入（V1 / V2）
+              <Store className="size-4 text-primary" /> 1. EPay 商户接入（V1）
             </h3>
             <div className="text-xs text-muted-foreground leading-relaxed space-y-1.5">
               <div>
@@ -133,7 +41,7 @@ export const ApiDocView: React.FC = () => {
                 <code>商户密钥</code>。密钥只显示一次，丢失只能轮换。
               </div>
               <div>
-                我们的 EPay V1 与独角数卡等主流 EPay 插件兼容，三个入口都挂在根路径：
+                我们的 V1 与独角数卡等主流 EPay 插件兼容，三个入口都挂在根路径：
               </div>
             </div>
             <div className="p-3 bg-muted/40 rounded-2xl border border-border/70 font-mono text-xs space-y-1">
@@ -161,15 +69,16 @@ export const ApiDocView: React.FC = () => {
             </div>
           </div>
 
-          {/* 5.1 EPay V2 */}
+          {/* 2. EPay V2 */}
           <div className="space-y-3">
             <h3 className="font-bold text-foreground flex items-center gap-1.5">
-              <Store className="size-4 text-primary" /> 5.1 EPay V2（RSA 双向签名）
+              <ShieldAlert className="size-4 text-amber-500" /> 2. EPay V2（RSA 双向签名）
             </h3>
             <div className="text-xs text-muted-foreground leading-relaxed space-y-1.5">
               <div>
                 开通时选 V2 并录入<b>商户自己的公钥</b>（PKIX PEM，2048 或 4096 位）；创建成功后会拿到
                 <b>平台公钥</b>，请配置到商户面板，用于验证我们的响应与回调。
+                已开通 V1 的商户可在原 pid 上追加开通 V2，不需要重建商户。
               </div>
               <div>
                 下单与验签参数跟 V1 完全一样，额外带 <code>timestamp</code>（10 位秒级）参与签名；
@@ -203,10 +112,27 @@ export const ApiDocView: React.FC = () => {
                 V2 回调是 <b>POST + application/x-www-form-urlencoded</b>（V1 是 GET）。
                 回调端点必须接受 POST form，否则会 404/405，表现为「收不到回调」。
               </div>
+            </div>
+          </div>
+
+          {/* 3. 收银台与金额 */}
+          <div className="space-y-3">
+            <h3 className="font-bold text-foreground flex items-center gap-1.5">
+              <Store className="size-4 text-primary" /> 3. 收银台与实付金额
+            </h3>
+            <div className="text-xs text-muted-foreground leading-relaxed space-y-1.5">
               <div>
-                <b>接入前请先与商户联调确认调用地址</b>：本网关 V2 复用 V1 的
-                <code>submit.php</code>/<code>mapi.php</code>/<code>api.php</code>，
-                暂未实现部分彩虹/ezfp 文档中的 <code>/api/pay/*</code> 路径。
+                <code>mapi.php</code> 返回的 <code>payurl</code> 是本网关收银台链接，
+                请原样作为支付地址（不要自行拼接订单号）。收银台、查单与同步回跳由网关托管。
+              </div>
+              <div>
+                收款码已改为<b>同渠道一张通用码</b>，不再按金额建码。为了让并发订单互不混淆，
+                系统会在你下单金额基础上做<b>向上微调</b>（如 10.00 → 10.01），
+                以响应与收银台展示的 <code>reallyPrice</code> 为准；回调里的 <code>money</code>
+                仍是你下单的 <code>price</code>，请按自己的 <code>out_trade_no</code> 对账。
+              </div>
+              <div>
+                异步回调可能重试，<b>必须幂等</b>；以 <code>out_trade_no</code> 为主键处理。
               </div>
             </div>
           </div>

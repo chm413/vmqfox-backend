@@ -7,7 +7,6 @@ import {
   Store,
   Activity,
   Settings,
-  Send,
   BookOpen,
   LogOut,
   Sun,
@@ -25,7 +24,6 @@ export type NavItem =
   | 'alipay-qrcodes'
   | 'monitor'
   | 'settings'
-  | 'test-order'
   | 'api-doc'
 
 interface AppShellProps {
@@ -42,7 +40,6 @@ const navItems: { id: NavItem; label: string; icon: React.ComponentType<{ classN
   { id: 'alipay-qrcodes', label: '支付宝码库', icon: Smartphone },
   { id: 'monitor', label: '监控端状态', icon: Activity },
   { id: 'settings', label: '系统设置', icon: Settings },
-  { id: 'test-order', label: '发起测试', icon: Send },
   { id: 'api-doc', label: '开发文档', icon: BookOpen },
 ]
 

@@ -36,7 +36,7 @@ export const PaymentResultView: React.FC<PaymentResultViewProps> = ({ publicToke
 
   /**
    * 回跳地址来自独立的服务端接口，并由服务端附加签名。
-   * 公开订单 DTO 不含 returnUrl，前端也不再从订单数据里猜测跳转目标。
+   * 公开订单 DTO 不含回跳地址，前端也不再从订单数据里猜测跳转目标。
    * 后端仅在订单已支付时才签发，未配置回跳地址时返回业务错误，此处静默忽略。
    */
   const { data: returnUrlData } = useQuery({

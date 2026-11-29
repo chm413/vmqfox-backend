@@ -121,10 +121,10 @@ export const orderApi = {
 }
 
 // 二维码管理模块
+// 二维码库改为「每个渠道一张通用收款码」：后端不再按金额建码，列表也不再返回有效金额。
 export interface QrcodeItem {
   id: number
   pay_url: string
-  price: string
   type: number
   type_text: string
   state: number
@@ -144,12 +144,11 @@ export const qrcodeApi = {
     })
     return res.data.data
   },
-  create: async (data: { type: number; payUrl: string; price: string }) => {
+  create: async (data: { type: number; payUrl: string }) => {
     const url = data.type === 1 ? '/qrcode/wechat' : '/qrcode/alipay'
-    // 后端 createQRCodeHandler 读取 pay_url，此处必须使用同名字段
+    // 后端 createQRCodeHandler 只读取 pay_url；渠道码不再按金额区分，请求体只发这个字段
     const res = await api.post<ApiResponse<void>>(url, {
       pay_url: data.payUrl,
-      price: data.price,
     })
     return res.data
   },
@@ -185,14 +184,12 @@ export const monitorApi = {
 }
 
 // 系统设置模块
+// 通知地址与回跳地址已不由后台统一配置，回调地址改由下单方在各自协议中传入。
 export interface SystemSettings {
   user: string
   pass?: string
-  notifyUrl: string
-  returnUrl: string
   key: string
   close: string
-  payQf: string
   wxpay: string
   zfbpay: string
   /** 收款方支付宝账号，用于生成转账确认单；留空即退回二维码扫码。 */
@@ -212,7 +209,7 @@ export const settingsApi = {
 
 /**
  * 公开收银台订单视图。
- * 与 Go `PublicOrderView` 严格一一对应：不含 orderId、param、notifyUrl、returnUrl 与独立签名字段。
+ * 与 Go `PublicOrderView` 严格一一对应：不含 orderId、param、通知地址、回跳地址与独立签名字段。
  * 回跳地址必须在支付成功后单独调用 getReturnUrl 获取。
  */
 export interface PublicOrderInfo {
@@ -236,18 +233,6 @@ export interface PublicOrderInfo {
    * 收款方支付宝账号，仅转账确认单订单非空，供桌面端/扫码失败时手动转账兜底展示。
    */
   alipayAccount?: string
-}
-
-export interface CreateOrderResult {
-  payId: string
-  orderId: string
-  publicToken: string
-  payType: number
-  price: string
-  reallyPrice: string
-  payUrl: string
-  isAuto: number
-  redirectUrl: string
 }
 
 // 商户管理模块（EPay 多商户）
@@ -377,18 +362,6 @@ export const publicPaymentApi = {
     const res = await api.get<ApiResponse<{ returnUrl: string; mode: string }>>(
       `/order/return-url/${encodeURIComponent(publicToken)}`
     )
-    return res.data.data
-  },
-  createTestOrder: async (data: {
-    payId: string
-    type: number
-    price: string
-    sign: string
-    param?: string
-    notifyUrl?: string
-    returnUrl?: string
-  }) => {
-    const res = await api.post<ApiResponse<CreateOrderResult>>('/order/create', data)
     return res.data.data
   },
 }

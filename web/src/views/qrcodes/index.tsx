@@ -28,7 +28,6 @@ export const QrcodesView: React.FC<QrcodesViewProps> = ({ type }) => {
   const limit = 20
 
   const [dialogOpen, setDialogOpen] = useState(false)
-  const [addPrice, setAddPrice] = useState('')
   const [addPayUrl, setAddPayUrl] = useState('')
   const [previewQr, setPreviewQr] = useState<string | null>(null)
 
@@ -41,17 +40,16 @@ export const QrcodesView: React.FC<QrcodesViewProps> = ({ type }) => {
   })
 
   // 添加二维码 Mutation
+  // 渠道码不再按金额建码，只提交收款码内容
   const createMutation = useMutation({
-    mutationFn: (params: { price: string; payUrl: string }) =>
+    mutationFn: (payUrl: string) =>
       qrcodeApi.create({
         type: isWechat ? 1 : 2,
-        price: params.price,
-        payUrl: params.payUrl,
+        payUrl,
       }),
     onSuccess: () => {
       toast.success(`${payTypeName} 二维码添加成功`)
       setDialogOpen(false)
-      setAddPrice('')
       setAddPayUrl('')
       queryClient.invalidateQueries({ queryKey: ['qrcodes-list', type] })
     },
@@ -108,8 +106,14 @@ export const QrcodesView: React.FC<QrcodesViewProps> = ({ type }) => {
             <QrCode className="size-4" />
           </div>
           <div>
-            <div className="text-sm font-semibold">{payTypeName}通用/固定金额码库</div>
-            <div className="text-xs text-muted-foreground">共配置 {data?.total ?? 0} 个收款码</div>
+            <div className="text-sm font-semibold">{payTypeName}通用收款码</div>
+            <div className="text-xs text-muted-foreground">
+              同一渠道所有订单共用一张收款码；金额由收银台按订单展示，无需按金额建码
+            </div>
+            <div className="text-xs text-muted-foreground">
+              共配置 {data?.total ?? 0} 个收款码；多张启用时以最新添加的一张为准，
+              历史按金额创建的码已不参与选码，可删除
+            </div>
           </div>
         </div>
 
@@ -125,15 +129,6 @@ export const QrcodesView: React.FC<QrcodesViewProps> = ({ type }) => {
               <DialogTitle>添加 {payTypeName} 收款码</DialogTitle>
             </DialogHeader>
             <div className="space-y-4 py-2">
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium text-muted-foreground">收款金额 (元)</label>
-                <Input
-                  placeholder="留空或填 0 表示通用任意金额二维码"
-                  value={addPrice}
-                  onChange={(e) => setAddPrice(e.target.value)}
-                />
-              </div>
-
               <div className="space-y-1.5">
                 <label className="text-xs font-medium text-muted-foreground">上传二维码图片自动识别</label>
                 <div className="relative border-2 border-dashed border-border/80 rounded-2xl p-4 flex flex-col items-center justify-center hover:bg-muted/40 transition-colors cursor-pointer">
@@ -162,12 +157,7 @@ export const QrcodesView: React.FC<QrcodesViewProps> = ({ type }) => {
                   取消
                 </Button>
                 <Button
-                  onClick={() =>
-                    createMutation.mutate({
-                      price: addPrice || '0.00',
-                      payUrl: addPayUrl,
-                    })
-                  }
+                  onClick={() => createMutation.mutate(addPayUrl)}
                   disabled={!addPayUrl || createMutation.isPending}
                 >
                   确认添加
@@ -184,7 +174,6 @@ export const QrcodesView: React.FC<QrcodesViewProps> = ({ type }) => {
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead>面额</TableHead>
                 <TableHead>二维码内容</TableHead>
                 <TableHead>状态</TableHead>
                 <TableHead className="text-right">操作</TableHead>
@@ -193,16 +182,13 @@ export const QrcodesView: React.FC<QrcodesViewProps> = ({ type }) => {
             <TableBody>
               {isLoading ? (
                 <TableRow>
-                  <TableCell colSpan={4} className="text-center py-10 text-muted-foreground text-xs">
+                  <TableCell colSpan={3} className="text-center py-10 text-muted-foreground text-xs">
                     数据加载中...
                   </TableCell>
                 </TableRow>
               ) : data?.items && data.items.length > 0 ? (
                 data.items.map((row) => (
                   <TableRow key={row.id}>
-                    <TableCell className="font-semibold text-xs text-primary">
-                      {Number(row.price) > 0 ? `¥ ${row.price}` : '通用任意金额'}
-                    </TableCell>
                     <TableCell className="font-mono text-xs text-muted-foreground max-w-xs truncate">
                       {row.pay_url}
                     </TableCell>
@@ -239,7 +225,7 @@ export const QrcodesView: React.FC<QrcodesViewProps> = ({ type }) => {
                 ))
               ) : (
                 <TableRow>
-                  <TableCell colSpan={4} className="text-center py-12 text-muted-foreground text-xs">
+                  <TableCell colSpan={3} className="text-center py-12 text-muted-foreground text-xs">
                     暂未添加任何 {payTypeName} 收款码
                   </TableCell>
                 </TableRow>

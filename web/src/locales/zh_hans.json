@@ -10,7 +10,6 @@
     "alipayQrcodes": "支付宝二维码",
     "monitor": "监控端状态",
     "settings": "系统设置",
-    "testOrder": "发起测试",
     "apiDoc": "API 文档"
   },
   "auth": {
