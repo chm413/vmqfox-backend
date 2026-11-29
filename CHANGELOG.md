@@ -2,6 +2,51 @@
 
 本文件从 V3.7 开始维护。更早版本的变更以 Git 标签（`V3.6` 及以前）和 GitHub Release 说明为准。
 
+## V3.8 · 2026-11-30
+
+> 主题：**只保留 EPay 商户接入；收款码统一为同渠道一张通用码。**
+
+### 破坏性变更（升级前必读）
+
+1. **VMQ 原生下单协议下线**：`POST /api/order/create` 已删除（返回 404），原生 HMAC 建单、原生回调、
+   原生同步回跳与历史原生单补单一并移除。已有原生集成必须迁移到 EPay 三入口
+   （`/submit.php`、`/mapi.php`、`/api.php`）。
+2. **收银台读取接口保留**：`GET /api/order/get|check|return-url/:publicToken` 仅服务 EPay 订单的
+   `payurl`，历史原生订单仍可查询，但不再生成回跳签名、不再支持补单。
+3. **系统设置移除 `notifyUrl`、`returnUrl`、`payQf`**：GET/POST `/api/config/settings` 不再返回或接收。
+   数据库里残留的同名设置行不再被读取，可手工清理，**无需迁移**。
+4. **二维码取消「一码一金额」**：同渠道所有订单共用一张通用收款码；创建接口不再接收 `price`，
+   历史按金额创建的码不再参与选码。选码顺序：码库通用码 → 系统设置 `wxpay`/`zfbpay` → 支付宝转账 scheme。
+5. **EPay 金额分配简化**：取消 `epayRequireExactCode` 严格等额开关；订单金额始终在商户下单金额上
+   **向上微调**（最多 +0.09）并用 `price_locks` 占锁，`reallyPrice` 以收银台展示为准。
+
+### 移除
+
+- `internal/usecase` 原生建单用例与签名校验；`internal/domain/payment` 的建单/回调 HMAC 函数
+  （心跳/推送签名保留）。
+- 原生回调主题、原生通知载荷路径、原生补单分支。
+- 管理台「联调测试（test-order）」页面与导航；对应 `createTestOrder` 前端接口。
+- 设置页的 `notifyUrl` / `returnUrl` / `payQf` 字段；码库页的「金额」输入与列。
+
+### 变更
+
+- 码库列表按 `id DESC` 选最新启用的通用码；后台只展示通用码语义（新增码强制 `price_cent=0`）。
+- `README`、`docs/EPay商户接入与运营.md`、`env.example` 同步新契约；API 文档页只保留 EPay V1/V2 与收银台说明。
+- `database/schema.sql` 与内嵌 schema 的初始设置去掉三个已废弃键。
+
+### 兼容性
+
+- **无数据库结构变更**，不需要 `-migrate`；`orders.protocol=0` 的历史数据保留可查。
+- EPay V1/V2 的签名、回调、密钥体系完全未改，已对接商户无需重新配置。
+- 安卓挂机端心跳/推送协议未改，无需升级 App。
+
+### 验证
+
+- `go vet ./...`、`go test ./...` 全绿（含 EPay V1 黄金向量、V2 验签/响应签名/回调重签、
+  商户协议追加开通与联调用例）。
+- 前端 `tsc -b && vite build` 通过。
+- 本机无 MySQL / Docker，未跑进程级真库 E2E；真库门禁由 CI 的 MySQL integration 覆盖。
+
 ## V3.7 · 2026-11-29
 
 ### 商户管理（管理端专用，无商户登录）

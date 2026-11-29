@@ -227,17 +227,18 @@ Release 包 `vmqfox-backend-V3.2.tar.gz` 内含 `vmqfox-api-windows-amd64.exe`�
 
 ### 3. 公共支付网关与监控协议
 
-建单与监控端请求需商户 v2 HMAC-SHA-256 验签；匿名收银台读取请求使用 `publicToken` 作为持有式凭据。
+**订单只由 EPay 三入口创建**（`/submit.php`、`/mapi.php`、`/api.php`，见 §2 与
+[商户接入文档](docs/EPay商户接入与运营.md)）；VMQ 原生建单协议（`POST /api/order/create`）已于 V3.8 下线。
+匿名收银台读取请求使用 `publicToken` 作为持有式凭据；挂机端心跳/推送使用 HMAC-SHA-256。
 * **前端与静态资源**：
   * `GET /`、`GET /index.html` - 返回嵌入的前端页面（hash 路由），响应 `Cache-Control: no-cache`。
   * `GET /assets/*` - 带内容哈希的静态资源，响应 `Cache-Control: public, max-age=31536000, immutable`。
-* **网关链路**：
-  * `POST /api/order/create` - 传入商户单号、金额、类型，验签后自动匹配二维码，占用价格锁；响应中的 `publicToken` 是唯一的匿名收银台凭据。
+* **收银台链路（供 EPay `payurl` 使用，不对外建单）**：
   * `GET /api/order/get/:publicToken` - 获取前台收银台支付展示参数；只接受 64 位随机公开令牌，响应不包含内部订单号、回调地址或透传参数。
   * 支付宝订单在配置了 `alipayAccount` 时，上述响应会额外带 `alipayScheme`：支付宝转账确认单深链，形如 `alipays://platformapi/startapp?account=13800138000&actionType=toAccount&amount=1.00&appId=20000116`，金额已按 `reallyPrice` 预填，用户点击后直接进入收款方与金额都已锁定的确认页，无需手输。微信订单该字段为空串。
   * 深链只是支付便利通道，不参与任何判定。收银台始终并列展示二维码，到账识别仍由挂机端推送 `type` + `price` 后按原金额匹配逻辑核销，支付宝与微信两条链路完全一致。
   * `GET /api/order/check/:publicToken` - 轮询订单状态；只返回状态和剩余时间，不下发回跳地址。
-  * `GET /api/order/return-url/:publicToken` - 订单支付成功后才返回服务端生成并签名的回跳地址。
+  * `GET /api/order/return-url/:publicToken` - 订单支付成功后才返回服务端按 EPay 协议签名的回跳地址；历史 VMQ 订单不再提供该能力。
   * `GET /api/qrcode/generate` - 将收款支付链接极速生成为 PNG 图像输出 (`image/png`)。
   * 公开 `get`、`check`、`return-url` 路径不兼容旧 `orderId`；无效格式与不存在的令牌均返回一致的“订单不存在”业务响应。
 * **安卓监控端交互**：
@@ -249,54 +250,52 @@ Release 包 `vmqfox-backend-V3.2.tar.gz` 内含 `vmqfox-api-windows-amd64.exe`�
 
 所有响应由 `SecurityHeaders` 中间件统一附加 `X-Content-Type-Options`、`Referrer-Policy`、
 `X-Frame-Options`、`Cross-Origin-Opener-Policy` 与 CSP。CSP 的 `script-src` 仅允许同源脚本与携带
-本次请求 nonce 的内联脚本，因此前端入口不含无 nonce 的内联 `<script>`；`isHtml=1` 的支付跳转页
-会自动注入该 nonce。HSTS 只在请求确实经由 HTTPS 到达时下发（直连 TLS，或 TCP 对端位于
+本次请求 nonce 的内联脚本，因此前端入口不含无 nonce 的内联 `<script>`；支付跳转页会自动注入该 nonce。
+HSTS 只在请求确实经由 HTTPS 到达时下发（直连 TLS，或 TCP 对端位于
 `VMQ_TRUSTED_PROXY_CIDR` 且转发 `X-Forwarded-Proto: https`），避免强制升级中断仍走 HTTP 的挂机端。
 
 跨域遵循默认拒绝：`VMQ_ALLOWED_ORIGIN` 留空时不下发任何 `Access-Control-Allow-Origin`，
 配置值中的 `*` 会被忽略，命中白名单时才回显请求 Origin 并附加 `Vary: Origin`。
 
-### 5. 签名协议 v2（HMAC-SHA-256）
+### 5. 挂机端签名协议（HMAC-SHA-256）
 
-> 名称辨析：这里的 **v2** 指**本网关原生协议**（`/api/order/create`）的签名版本，
-> 与商户接入用的 **EPay V2**（RSA 双向签名，走 `submit.php`/`mapi.php`/`api.php`）是两套完全独立的协议。
-> 三入口与签名规则见 [EPay 商户接入与运营](docs/EPay商户接入与运营.md)。
+> 商户接入请使用 EPay V1/V2（MD5 / RSA 双向签名），见
+> [EPay 商户接入与运营](docs/EPay商户接入与运营.md)。本节的 HMAC 协议只用于安卓挂机端。
 
-通讯密钥作为 HMAC 密钥参与运算，不再拼接进签名明文；结果取 64 位小写 hex，服务端以常量时间比较。
-v1 的 MD5 签名已停止受理，仅保留用于识别未升级的旧 SDK 并给出明确报错。
+通讯密钥作为 HMAC 密钥参与运算，不拼接进签名明文；结果取 64 位小写 hex，服务端以常量时间比较。
+旧版 MD5 签名已停止受理，仅保留用于识别未升级的挂机端并给出明确提示。
 
 | 场景 | 待签 canonical 串 |
 | :--- | :--- |
-| 建单 | `payId=<商户单号>&param=<param>&type=<1\|2>&price=<两位小数>&notifyUrl=<notifyUrl>&returnUrl=<returnUrl>` |
-| 回调 | `payId=<商户单号>&param=<param>&type=<1\|2>&price=<两位小数>&reallyPrice=<两位小数>` |
 | 心跳 | `t=<毫秒时间戳>` |
 | 推送 | `type=<1\|2>&price=<两位小数>&t=<毫秒时间戳>` |
 
 约束：
 
 * 金额一律定标为两位小数，且签名串与请求参数必须使用同一份文本。
-* `notifyUrl` / `returnUrl` 未传时以空串参与签名，且只接受 `http(s)` 协议。
 * 心跳与推送的 `t` 为毫秒 epoch，偏移超出 `VMQ_MONITOR_SIGN_TTL` 即按重放拒绝。
 * **推送的 `t` 必须使用「到账通知产生的时刻」，重试时必须复用首次的 `t` 与原签名**。
   服务端以该时间作为付款时间：只匹配 `created_at <= t + 1m` 的订单，重试换新时间戳会让同一笔付款被当成新事件。
 * 付款恰好落在订单超时关闭的瞬间时，服务端会在关闭后 10 分钟内把该订单回补为已支付（`Closed → Paid`），
   不会把真实到账记成「无订单转账」。
-* 三端（Go 服务端、PHP 商户插件 `vmqfox_plugin.php`、安卓挂机端 `MonitorSign.java`）共用同一组黄金向量，
-  固化在 `internal/domain/payment/payment_test.go`；前端联调页 `testOrder` 会在界面上自检浏览器端实现是否与该组向量一致。
+* 服务端与安卓挂机端（`MonitorSign.java`）共用同一组黄金向量，
+  固化在 `internal/domain/payment/payment_test.go`。
 * 独立复算方式：
 
 ```bash
 printf '%s' 't=1773500000000' | openssl dgst -sha256 -hmac 'testkey123456' -hex
 ```
 
-### 6. 商户回调契约
+### 6. 商户回调契约（EPay）
 
-* 投递方式：`POST` + `application/x-www-form-urlencoded`，参数即上表的回调 canonical 字段与 `sign`。
+* V1 回调：`GET`，参数带 `sign` 与 `sign_type=MD5`；
+  V2 回调：`POST` + `application/x-www-form-urlencoded`，带 `timestamp` 与 RSA 签名。
 * 成功判定：HTTP `2xx`，且响应正文为 `success`（忽略大小写与首尾空白）或空正文。
   返回其它正文会被视为失败并进入退避重试。
 * 重试策略：指数退避（1m / 2m / 4m …，封顶 32m），最多 `VMQ_NOTIFICATION_MAX_ATTEMPTS` 次；
   超限后消息转终态停止重试，订单仍保持「已支付 / 通知失败」，不会回退付款事实。
 * 并发投递：同一批次内按 `VMQ_NOTIFICATION_CONCURRENCY` 并发，单个商户回调变慢不会阻塞其他订单。
+* 字段与签名规则见 [EPay 商户接入与运营](docs/EPay商户接入与运营.md) §3。
 
 ---
 
