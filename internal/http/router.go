@@ -96,9 +96,6 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 	if h.SystemConfig == nil {
 		h.SystemConfig = h.APIError
 	}
-	if h.Orders.CreateAPI == nil {
-		h.Orders.CreateAPI = h.APIError
-	}
 	if h.Orders.GetAPI == nil {
 		h.Orders.GetAPI = h.APIError
 	}
@@ -282,12 +279,8 @@ func registerAPI(r *gin.Engine, h handler.Handlers, deps RouterDeps) {
 	management.POST("/merchant/protocol/:id", h.Merchant.EnableProtocolAPI)
 
 	// 公开支付端点只接受高熵 token；内部 order_id 仅保留在已鉴权管理端路由中。
+	// VMQ 原生建单（/order/create）已下线：下单只走 EPay 三入口，收银台仅提供查询。
 	public := api.Group("")
-	public.Any("/order/create",
-		middleware.NewIPRateLimit(deps.RateLimit.Create, deps.RateLimit.TrustedCIDRs, deps.RateLimit.TrustedIPs),
-		middleware.WriteGuardAlways(deps.RuntimeMode),
-		h.Orders.CreateAPI,
-	)
 	public.GET("/order/get/:id",
 		middleware.NewIPRateLimit(deps.RateLimit.PublicRead, deps.RateLimit.TrustedCIDRs, deps.RateLimit.TrustedIPs),
 		middleware.NewTokenRateLimit(deps.RateLimit.PublicToken),

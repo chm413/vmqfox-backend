@@ -146,7 +146,6 @@ func createQRCodeHandler(service QRCodeManager, fixedType *payment.Type) gin.Han
 		_, err = service.Create(c.Request.Context(), usecase.CreateQRCodeInput{
 			Type:   paymentType,
 			PayURL: params["pay_url"],
-			Price:  params["price"],
 		})
 		if err != nil {
 			writeQRCodeError(c, err)

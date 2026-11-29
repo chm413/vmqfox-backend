@@ -18,11 +18,12 @@ import (
 	"github.com/hulisang/vmqfox-backend/internal/port"
 )
 
-// 通知主题白名单。三个 topic 各对应一条互不相同的投递路径，
-// 且 (event_key, topic) 是 outbox 的唯一键，因此三者天然隔离、互不顶替。
+// 通知主题白名单。两个 topic 各对应一条互不相同的投递路径，
+// 且 (event_key, topic) 是 outbox 的唯一键，因此两者天然隔离、互不顶替。
+//
+// VMQ 原生回调主题已随原生协议下线；库里若残留该 topic 的历史消息，
+// 会按「不支持的通知主题」转终态，不会误发到任何商户。
 const (
-	// notificationTopic 是 VMQ 原生回调：POST form + HMAC-SHA-256，签名在入队时固化。
-	notificationTopic = "order.paid.notify"
 	// epayV1NotifyTopic 是 EPay V1 回调：GET + MD5，签名在入队时固化进完整 URL。
 	epayV1NotifyTopic = "epay.v1.notify"
 	// epayV2NotifyTopic 是 EPay V2 回调：POST form + RSA。timestamp 参与签名且商户侧
@@ -34,6 +35,7 @@ const (
 // 通知载荷版本。缺省（0）一律按旧结构解析 —— 库里已有的消息必须能继续投递。
 const (
 	// notifyPayloadVersionLegacy 是旧结构：仅 orderId/notifyUrl/newForm，走 POST。
+	// 仅用于兼容库里已有的 V1/原生历史消息，新消息一律写 notifyPayloadVersionEPay。
 	notifyPayloadVersionLegacy = 1
 	// notifyPayloadVersionEPay 是 EPay 结构：按 method/url/body 投递。
 	notifyPayloadVersionEPay = 2
@@ -89,7 +91,8 @@ type NotificationPayload struct {
 	// 旧版 worker 以「notifyUrl 为空」判定该订单无需通知。
 	OrderID   string `json:"orderId"`
 	NotifyURL string `json:"notifyUrl"`
-	// NewForm 是 VMQ 原生与 EPay V2 的预签名 form（POST body）。
+	// NewForm 是 EPay V2 入队时的预签名 form（POST body）。
+	// 投递侧会优先重签；只有重签不可用时才回退到这份快照（±300s 内有效）。
 	NewForm string `json:"newForm,omitempty"`
 	// Method 只允许 GET/POST；缺省按 POST 处理，兼容没有该字段的旧载荷。
 	Method string `json:"method,omitempty"`
@@ -109,8 +112,7 @@ type NotificationPayload struct {
 type notifyRoute int
 
 const (
-	notifyRouteNative notifyRoute = iota
-	notifyRouteEPayV1
+	notifyRouteEPayV1 notifyRoute = iota
 	notifyRouteEPayV2
 )
 
@@ -264,19 +266,7 @@ func (s *NotificationService) buildRequest(ctx context.Context, route notifyRout
 		}
 		return postFormRequest(payload.OrderID, payload.NotifyURL, form), ""
 	}
-
-	// 原生 / 旧载荷：POST form 原样发，行为与改造前逐字节一致。
-	if method == http.MethodGet {
-		if payload.URL == "" {
-			return port.Notification{}, "GET 通知缺少完整地址"
-		}
-		return port.Notification{OrderID: payload.OrderID, URL: payload.URL, Method: http.MethodGet}, ""
-	}
-	if payload.NewForm == "" {
-		// 原生载荷的 body 只能是已签名的 form；Body 字段是 V2 的字段快照，不能当 form 发。
-		return port.Notification{}, "原生通知载荷缺少预签名请求参数"
-	}
-	return postFormRequest(payload.OrderID, payload.NotifyURL, payload.NewForm), ""
+	return port.Notification{}, "不支持的通知投递路径"
 }
 
 func postFormRequest(orderID, target, form string) port.Notification {
@@ -441,26 +431,16 @@ func truncateBody(body []byte) string {
 //
 // 签名材料缺失、AES 解密失败、V1 MD5 / V2 RSA 签名失败一律以 error 返回，
 // 由调用方按 §6.6 决定降级方式——绝不能让它回滚支付事实。
-func buildNotificationFor(ctx context.Context, value order.Order, nativeKey string,
+func buildNotificationFor(ctx context.Context, value order.Order,
 	merchants port.MerchantRepository, merchantKeys port.MerchantKeyRepository,
 	masterKeys *secret.Box, now time.Time) (string, []byte, error) {
 	switch value.Protocol {
 	case merchant.ProtocolEPayV1, merchant.ProtocolEPayV2:
 		return buildEPayNotification(ctx, value, merchants, merchantKeys, masterKeys, now)
 	default:
-		return nativeNotification(value, nativeKey)
+		// 历史 VMQ 原生订单不再生成回调：原生 HMAC 协议已下线，签出来也没有商户能验。
+		return "", nil, errors.New("历史 VMQ 订单不再支持回调，请使用 EPay 订单")
 	}
-}
-
-// nativeNotification 是 VMQ 原生回调：settings.key + HMAC-SHA-256，行为与改造前一致。
-func nativeNotification(value order.Order, merchantKey string) (string, []byte, error) {
-	if merchantKey == "" {
-		// 绝不用空密钥签名：那会产出一条「看起来正常、商户却永远验不过」的报文。
-		return "", nil, errors.New("系统密钥未设置")
-	}
-	payload := signedNotificationPayload(value, merchantKey)
-	payload.Version = notifyPayloadVersionLegacy
-	return encodeNotifyPayload(notificationTopic, payload)
 }
 
 // buildEPayNotification 生成 EPay 回调：V1 固化完整 GET 地址，V2 固化字段快照 + 预签 form。
@@ -582,8 +562,6 @@ func (r notifyFailureRecorder) record(ctx context.Context, value order.Order, ev
 // notifyRouteFor 把 topic 归一成投递路径。白名单之外一律 false —— 调用方据此转终态。
 func notifyRouteFor(topic string) (notifyRoute, bool) {
 	switch topic {
-	case notificationTopic:
-		return notifyRouteNative, true
 	case epayV1NotifyTopic:
 		return notifyRouteEPayV1, true
 	case epayV2NotifyTopic:
@@ -601,7 +579,7 @@ func notifyTopicFor(protocol merchant.Protocol) string {
 	case merchant.ProtocolEPayV2:
 		return epayV2NotifyTopic
 	default:
-		return notificationTopic
+		return ""
 	}
 }
 

@@ -19,7 +19,6 @@ import (
 )
 
 type OrderManager interface {
-	Create(context.Context, usecase.CreateOrderInput) (usecase.CreateOrderResult, error)
 	Get(context.Context, string) (usecase.OrderView, error)
 	List(context.Context, usecase.ListOrdersInput) (usecase.OrderPageView, error)
 	Statistics(context.Context) (usecase.OrderStatisticsView, error)
@@ -35,7 +34,6 @@ type OrderManager interface {
 }
 
 type OrderHandlers struct {
-	CreateAPI        gin.HandlerFunc
 	GetAPI           gin.HandlerFunc
 	ListAPI          gin.HandlerFunc
 	StatisticsAPI    gin.HandlerFunc
@@ -53,7 +51,6 @@ type OrderHandlers struct {
 // newOrderHandlers 统一装配订单路由处理器，避免公开令牌改造遗漏原有管理端处理器。
 func newOrderHandlers(service OrderManager) OrderHandlers {
 	return OrderHandlers{
-		CreateAPI:        createOrderHandler(service),
 		GetAPI:           getOrderAPIHandler(service),
 		ListAPI:          listOrdersAPIHandler(service),
 		StatisticsAPI:    orderStatisticsAPIHandler(service),
@@ -88,59 +85,9 @@ type PublicOrderView struct {
 	AlipayAccount string `json:"alipayAccount"`
 }
 
-type CreateOrderResponse struct {
-	PayID       string `json:"payId"`
-	OrderID     string `json:"orderId"`
-	PublicToken string `json:"publicToken"`
-	PayType     int    `json:"payType"`
-	Price       string `json:"price"`
-	ReallyPrice string `json:"reallyPrice"`
-	PayURL      string `json:"payUrl"`
-	IsAuto      int    `json:"isAuto"`
-	RedirectURL string `json:"redirectUrl"`
-}
-
 type PublicOrderCheck struct {
 	State            int   `json:"state"`
 	RemainingSeconds int64 `json:"remainingSeconds"`
-}
-
-func createOrderHandler(service OrderManager) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		if service == nil {
-			writeOrderUnavailable(c)
-			return
-		}
-		params, err := scalarRequestParams(c)
-		if err != nil {
-			writeOrderBindingError(c)
-			return
-		}
-		result, err := service.Create(c.Request.Context(), usecase.CreateOrderInput{
-			PayID:     params["payId"],
-			Param:     params["param"],
-			Type:      params["type"],
-			Price:     params["price"],
-			Sign:      params["sign"],
-			NotifyURL: params["notifyUrl"],
-			ReturnURL: params["returnUrl"],
-		})
-		if err != nil {
-			// 浏览器直连下单时返回可读错误页，避免用户看到原始 JSON。
-			if params["isHtml"] == "1" {
-				_, message := orderErrorEnvelope(err)
-				writePaymentErrorHTML(c, message)
-				return
-			}
-			writeOrderError(c, err)
-			return
-		}
-		if params["isHtml"] == "1" {
-			writePaymentRedirectHTML(c, result.RedirectURL, true)
-			return
-		}
-		c.JSON(http.StatusOK, php.NewEnvelope(200, "成功", apiCreateOrderData(result)))
-	}
 }
 
 func getOrderAPIHandler(service OrderManager) gin.HandlerFunc {
@@ -412,22 +359,6 @@ func deleteExpiredOrdersAPIHandler(service OrderManager) gin.HandlerFunc {
 	}
 }
 
-func apiCreateOrderData(result usecase.CreateOrderResult) CreateOrderResponse {
-	value := result.Order
-	return CreateOrderResponse{
-		PayID:       value.PayID,
-		OrderID:     value.OrderID,
-		PublicToken: value.PublicToken,
-		PayType:     int(value.Type),
-		Price:       result.Price,
-		ReallyPrice: result.ReallyPrice,
-		PayURL:      value.PayURL,
-		IsAuto:      boolInt(value.IsAuto),
-		RedirectURL: result.RedirectURL,
-	}
-}
-
-// apiOrderViewData 是匿名收银台专用 DTO，刻意不包含通知地址、回跳原文、透传参数和内部订单 ID。
 func apiOrderViewData(result usecase.OrderView) PublicOrderView {
 	value := result.Order
 	publicState := value.State

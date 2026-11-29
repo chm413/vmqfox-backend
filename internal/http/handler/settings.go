@@ -18,15 +18,12 @@ type SettingsManager interface {
 }
 
 type updateSettingsRequest struct {
-	User      string `json:"user" form:"user"`
-	Pass      string `json:"pass" form:"pass"`
-	NotifyURL string `json:"notifyUrl" form:"notifyUrl"`
-	ReturnURL string `json:"returnUrl" form:"returnUrl"`
-	Key       string `json:"key" form:"key"`
-	Close     string `json:"close" form:"close"`
-	PayQf     string `json:"payQf" form:"payQf"`
-	Wxpay     string `json:"wxpay" form:"wxpay"`
-	Zfbpay    string `json:"zfbpay" form:"zfbpay"`
+	User   string `json:"user" form:"user"`
+	Pass   string `json:"pass" form:"pass"`
+	Key    string `json:"key" form:"key"`
+	Close  string `json:"close" form:"close"`
+	Wxpay  string `json:"wxpay" form:"wxpay"`
+	Zfbpay string `json:"zfbpay" form:"zfbpay"`
 	// AlipayAccount 用于生成支付宝转账确认单深度链接，留空即退回二维码扫码。
 	AlipayAccount string `json:"alipayAccount" form:"alipayAccount"`
 }
@@ -47,15 +44,11 @@ func getSettingsHandler(service SettingsManager) gin.HandlerFunc {
 		c.JSON(http.StatusOK, php.NewEnvelope(200, "成功", gin.H{
 			"user":          result.Username,
 			"pass":          "",
-			"notifyUrl":     values[setting.NotifyURLKey],
-			"returnUrl":     values[setting.ReturnURLKey],
 			"key":           values[setting.MerchantKey],
 			"lastheart":     values[setting.LastHeartKey],
 			"lastpay":       values[setting.LastPayKey],
 			"jkstate":       values[setting.MonitorStateKey],
 			"close":         values[setting.CloseMinutesKey],
-			"payQf":         values[setting.PriceAdjustKey],
-			"pay_qf":        values[setting.PriceAdjustKey],
 			"wxpay":         values[setting.WechatPayURLKey],
 			"zfbpay":        values[setting.AlipayPayURLKey],
 			"alipayAccount": values[setting.AlipayAccountKey],
@@ -96,11 +89,8 @@ func updateSettingsHandler(service SettingsManager) gin.HandlerFunc {
 		if err := service.Update(c.Request.Context(), usecase.UpdateSettingsInput{
 			Username:      request.User,
 			Password:      request.Pass,
-			NotifyURL:     request.NotifyURL,
-			ReturnURL:     request.ReturnURL,
 			MerchantKey:   request.Key,
 			CloseMinutes:  request.Close,
-			PriceAdjust:   request.PayQf,
 			WechatPayURL:  request.Wxpay,
 			AlipayPayURL:  request.Zfbpay,
 			AlipayAccount: request.AlipayAccount,

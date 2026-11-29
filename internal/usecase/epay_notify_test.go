@@ -198,44 +198,6 @@ func newTestNotificationService(t *testing.T, outbox port.OutboxRepository, orde
 	return service
 }
 
-// TestLegacyNotifyPayloadStillPostsForm 锁定向后兼容：库里已存在的旧载荷
-// （没有 v、没有 method，只有 orderId/notifyUrl/newForm）必须继续按原 POST 路径投递。
-func TestLegacyNotifyPayloadStillPostsForm(t *testing.T) {
-	now := time.Unix(1_700_000_000, 0)
-	notifier := okNotifier()
-	outbox := &outboxRecorder{}
-	service := newTestNotificationService(t, outbox, &paidOrderRepository{state: order.StatusPaid}, notifier, nil, nil, now)
-
-	outbox.pendingDeliveries = []port.OutboxMessage{{
-		ID:          "m1",
-		Topic:       notificationTopic,
-		AggregateID: "order-1",
-		LeaseToken:  "lease",
-		Payload:     []byte(`{"orderId":"order-1","notifyUrl":"https://merchant.test/notify","newForm":"payId=p1&sign=s1"}`),
-	}}
-
-	stats, err := service.DeliverNext(context.Background(), time.Minute)
-	if err != nil {
-		t.Fatalf("投递旧载荷不应报错: %v", err)
-	}
-	if stats.Delivered != 1 || outbox.markDelivered != 1 {
-		t.Fatalf("旧载荷应被正常投递: stats=%+v delivered=%d", stats, outbox.markDelivered)
-	}
-	if len(notifier.requests) != 1 {
-		t.Fatalf("应发出一次请求，实际 %d 次", len(notifier.requests))
-	}
-	request := notifier.requests[0]
-	if request.Method != http.MethodPost || request.URL != "https://merchant.test/notify" {
-		t.Fatalf("旧载荷必须 POST 到 notifyUrl，实际 %s %s", request.Method, request.URL)
-	}
-	if string(request.Body) != "payId=p1&sign=s1" {
-		t.Fatalf("body 必须是原样 form，实际 %q", string(request.Body))
-	}
-	if request.Headers["Content-Type"] != "application/x-www-form-urlencoded" {
-		t.Fatalf("POST form 必须带 form Content-Type，实际 %v", request.Headers)
-	}
-}
-
 // TestEPayV1NotifyDeliversByGetWithoutBody 锁定 V1 走 GET：不设 Content-Type、body 为空。
 func TestEPayV1NotifyDeliversByGetWithoutBody(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
@@ -719,32 +681,6 @@ func TestReissueByProtocol(t *testing.T) {
 		epayKeySlot(testMerchantID, merchant.ProtocolEPayV2): sealTestKey(t, box, testMerchantID, merchant.ProtocolEPayV2, privatePEM),
 	}}
 
-	// protocol=0：原生 HMAC + order.paid.notify
-	nativeOutbox := &recordingOutbox{}
-	nativeOrders := &reissueOrders{value: reissueTestOrder(merchant.ProtocolNative)}
-	nativeService := newReissueService(t, nativeOrders,
-		newMapSettings(map[string]string{setting.MerchantKey: testMerchantKey}),
-		newEPayMerchants(testMerchantID), keys, box, nativeOutbox, &passthroughTransactions{})
-	if err := nativeService.ReissueByID(context.Background(), 11); err != nil {
-		t.Fatalf("原生重签不应失败: %v", err)
-	}
-	nativeMessage := onlyOutboxMessage(t, nativeOutbox)
-	if nativeMessage.Topic != notificationTopic {
-		t.Fatalf("原生重签 topic 应为 %s，实际 %s", notificationTopic, nativeMessage.Topic)
-	}
-	var nativePayload NotificationPayload
-	if err := json.Unmarshal(nativeMessage.Payload, &nativePayload); err != nil {
-		t.Fatalf("解析原生重签载荷失败: %v", err)
-	}
-	nativeForm, err := url.ParseQuery(nativePayload.NewForm)
-	if err != nil {
-		t.Fatalf("解析原生重签 form 失败: %v", err)
-	}
-	wantSign := payment.CallbackSignV2("M20261113077", "", strconv.Itoa(int(payment.Alipay)), "10.00", "10.01", testMerchantKey)
-	if nativeForm.Get("sign") != wantSign {
-		t.Fatalf("原生重签签名应与核销路径一致，实际 %q", nativeForm.Get("sign"))
-	}
-
 	// protocol=1：商户 V1 密钥 + GET 完整地址
 	v1Outbox := &recordingOutbox{}
 	v1Orders := &reissueOrders{value: reissueTestOrder(merchant.ProtocolEPayV1)}
@@ -830,9 +766,9 @@ func TestReissueDegradesWhenSigningFails(t *testing.T) {
 			box:      newTestSecretBox(t),
 		},
 		{
-			name:     "原生系统密钥缺失",
-			value:    reissueTestOrder(merchant.ProtocolNative),
-			settings: newMapSettings(nil),
+			name:     "EPay V2 私钥行缺失",
+			value:    reissueTestOrder(merchant.ProtocolEPayV2),
+			settings: newMapSettings(map[string]string{setting.MerchantKey: testMerchantKey}),
 			box:      newTestSecretBox(t),
 		},
 	}

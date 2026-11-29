@@ -5,7 +5,6 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/hulisang/vmqfox-backend/internal/domain/order"
 	"github.com/hulisang/vmqfox-backend/internal/domain/payment"
 	"github.com/hulisang/vmqfox-backend/internal/domain/qrcode"
 	"github.com/hulisang/vmqfox-backend/internal/port"
@@ -22,7 +21,6 @@ type ListQRCodesInput struct {
 type CreateQRCodeInput struct {
 	Type   payment.Type
 	PayURL string
-	Price  string
 }
 
 type QRCodeServiceDeps struct {
@@ -68,18 +66,11 @@ func (s *QRCodeService) Create(ctx context.Context, input CreateQRCodeInput) (qr
 		return qrcode.QRCode{}, fail(CodeInvalidArgument, "收款码内容过长")
 	}
 
-	price := strings.TrimSpace(input.Price)
-	if price == "" {
-		price = "0"
-	}
-	priceCents, err := order.ParseAmountCents(price)
-	if err != nil {
-		return qrcode.QRCode{}, fail(CodeInvalidArgument, "二维码金额无效")
-	}
-
+	// 已取消「一码一金额」：同渠道所有订单共用通用码，收款码不再绑定金额。
+	// 仍保留 price_cent 列（历史数据），新记录固定写 AnyAmountCents。
 	created, err := s.qrcodes.Create(ctx, qrcode.QRCode{
 		PayURL:     payURL,
-		PriceCents: priceCents,
+		PriceCents: qrcode.AnyAmountCents,
 		Type:       input.Type,
 		State:      qrcode.StateEnabled,
 	})

@@ -9,36 +9,40 @@ import (
 	"github.com/hulisang/vmqfox-backend/internal/domain/setting"
 )
 
-// TestResolvePayURLPriority 锁定选码顺序：精确金额固定码 → 码库通用码 → 系统设置兜底码 → 报错。
+// TestResolvePayURLPriority 锁定选码顺序：通用码 → 系统设置兜底码 → 报错。
+//
+// 已取消「一码一金额」：即使码库里存在精确金额码，也只认通用码（price_cent=0），
+// 否则同渠道不同订单会扫到不同码，与「全部走同一二维码」的产品口径冲突。
 func TestResolvePayURLPriority(t *testing.T) {
 	const amount int64 = 1001
 	fixedAlipay := qrcode.QRCode{PayURL: "https://qr.alipay.com/fixed", PriceCents: amount, Type: payment.Alipay}
 	genericAlipay := qrcode.QRCode{PayURL: "https://qr.alipay.com/generic", PriceCents: qrcode.AnyAmountCents, Type: payment.Alipay}
 
 	cases := []struct {
-		name     string
-		codes    map[payment.Type]map[int64]qrcode.QRCode
-		settings map[string]string
-		typ      payment.Type
-		wantURL  string
-		wantAuto bool
-		wantCode ErrorCode
+		name        string
+		codes       map[payment.Type]map[int64]qrcode.QRCode
+		settings    map[string]string
+		typ         payment.Type
+		wantURL     string
+		wantAuto    bool
+		wantCode    ErrorCode
 	}{
 		{
-			name:    "精确金额固定码命中",
+			name:    "只有精确金额码时不再使用",
 			codes:   map[payment.Type]map[int64]qrcode.QRCode{payment.Alipay: {amount: fixedAlipay}},
 			typ:     payment.Alipay,
-			wantURL: fixedAlipay.PayURL,
+			wantCode: CodeConfiguration,
 		},
 		{
-			name: "固定码优先于通用码",
+			name: "精确码与通用码并存时使用通用码",
 			codes: map[payment.Type]map[int64]qrcode.QRCode{payment.Alipay: {
 				amount:                fixedAlipay,
 				qrcode.AnyAmountCents: genericAlipay,
 			}},
 			settings: map[string]string{setting.AlipayPayURLKey: "https://pay.test/alipay"},
 			typ:      payment.Alipay,
-			wantURL:  fixedAlipay.PayURL,
+			wantURL:  genericAlipay.PayURL,
+			wantAuto: true,
 		},
 		{
 			name:     "仅有通用码时命中通用码",
@@ -78,7 +82,7 @@ func TestResolvePayURLPriority(t *testing.T) {
 				settings = map[string]string{}
 			}
 
-			payURL, isAuto, err := service.resolvePayURL(context.Background(), tc.typ, amount, settings)
+			payURL, isAuto, err := service.resolvePayURL(context.Background(), tc.typ, settings)
 			if tc.wantCode != "" {
 				code, ok := ErrorCodeOf(err)
 				if !ok || code != tc.wantCode {

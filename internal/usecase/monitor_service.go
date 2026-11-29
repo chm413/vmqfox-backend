@@ -5,11 +5,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"net/url"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/hulisang/vmqfox-backend/internal/domain/merchant"
 	"github.com/hulisang/vmqfox-backend/internal/domain/order"
 	"github.com/hulisang/vmqfox-backend/internal/domain/payment"
 	"github.com/hulisang/vmqfox-backend/internal/domain/secret"
@@ -217,7 +217,7 @@ func (s *MonitorService) Push(ctx context.Context, input PaymentPushInput) (Paym
 
 		matched, findErr := s.orders.FindPendingForUpdate(txCtx, paymentType, priceCents, createdBefore)
 		if findErr == nil {
-			outcome, markErr := s.markPaid(txCtx, matched, order.StatusPending, eventKey, key, now)
+			outcome, markErr := s.markPaid(txCtx, matched, order.StatusPending, eventKey, now)
 			if markErr != nil {
 				return markErr
 			}
@@ -237,7 +237,7 @@ func (s *MonitorService) Push(ctx context.Context, input PaymentPushInput) (Paym
 			txCtx, paymentType, priceCents, createdBefore, eventTime.Add(-closedReopenWindow),
 		)
 		if reopenErr == nil {
-			outcome, markErr := s.markPaid(txCtx, reopenable, order.StatusClosed, eventKey, key, now)
+			outcome, markErr := s.markPaid(txCtx, reopenable, order.StatusClosed, eventKey, now)
 			if markErr != nil {
 				return markErr
 			}
@@ -290,7 +290,7 @@ type markPaidResult struct {
 //
 // 返回的 error 只表示「支付事实未能落定」（状态冲突、释放金额锁失败、入队写库失败），
 // 这类失败回滚是正确行为；而载荷生成失败走 markPaidResult.failure，由调用方在事务提交后降级。
-func (s *MonitorService) markPaid(ctx context.Context, value order.Order, from order.Status, eventKey, merchantKey string, now time.Time) (markPaidResult, error) {
+func (s *MonitorService) markPaid(ctx context.Context, value order.Order, from order.Status, eventKey string, now time.Time) (markPaidResult, error) {
 	changed, transitionErr := s.orders.Transition(ctx, value.ID, from, order.StatusPaid, now)
 	if transitionErr != nil {
 		return markPaidResult{}, wrap(CodeDependency, "更新订单支付状态失败", transitionErr)
@@ -305,7 +305,12 @@ func (s *MonitorService) markPaid(ctx context.Context, value order.Order, from o
 		return markPaidResult{}, nil
 	}
 
-	topic, payload, buildErr := buildNotificationFor(ctx, value, merchantKey, s.merchants, s.merchantKeys, s.masterKeys, now)
+	// 历史原生订单没有可生成的回调（协议已下线），但仍要把支付事实落定；
+	// 通知载荷生成失败按 §6.6 降级为通知失败，不回滚支付。
+	if value.Protocol == merchant.ProtocolNative {
+		return markPaidResult{}, nil
+	}
+	topic, payload, buildErr := buildNotificationFor(ctx, value, s.merchants, s.merchantKeys, s.masterKeys, now)
 	if buildErr != nil {
 		return markPaidResult{failure: buildErr}, nil
 	}
@@ -340,34 +345,6 @@ func (s *MonitorService) createUnmatchedTransfer(ctx context.Context, eventKey s
 		return created, nil
 	}
 	return order.Order{}, fail(CodeDependency, "生成唯一无订单转账公开令牌失败")
-}
-
-func signedNotificationPayload(value order.Order, merchantKey string) NotificationPayload {
-	typeText := strconv.Itoa(int(value.Type))
-	price := amountText(value.PriceText, value.PriceCents)
-	reallyPrice := amountText(value.ReallyPriceText, value.ReallyPriceCents)
-
-	newValues := url.Values{
-		"payId":       []string{value.PayID},
-		"param":       []string{value.Param},
-		"type":        []string{typeText},
-		"price":       []string{price},
-		"reallyPrice": []string{reallyPrice},
-	}
-	newValues.Set("sign", payment.CallbackSignV2(
-		value.PayID,
-		value.Param,
-		typeText,
-		price,
-		reallyPrice,
-		merchantKey,
-	))
-
-	return NotificationPayload{
-		OrderID:   value.OrderID,
-		NotifyURL: value.NotifyURL,
-		NewForm:   newValues.Encode(),
-	}
 }
 
 func validHeartbeatSign(input HeartbeatInput, key string) bool {

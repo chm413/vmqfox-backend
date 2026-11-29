@@ -26,24 +26,6 @@ const (
 	publicTokenCreateRetryMax = 8
 )
 
-type CreateOrderInput struct {
-	PayID     string
-	Param     string
-	Type      string
-	Price     string
-	Sign      string
-	NotifyURL string
-	ReturnURL string
-}
-
-type CreateOrderResult struct {
-	Order          order.Order
-	Price          string
-	ReallyPrice    string
-	TimeoutMinutes int
-	RedirectURL    string
-}
-
 type OrderView struct {
 	Order            order.Order
 	StateText        string
@@ -155,154 +137,6 @@ func newPublicToken(generator port.PublicTokenGenerator) (string, error) {
 		return "", errors.New("生成的公开订单令牌格式无效")
 	}
 	return token, nil
-}
-
-func (s *OrderService) Create(ctx context.Context, input CreateOrderInput) (CreateOrderResult, error) {
-	if input.PayID == "" || input.Type == "" || input.Price == "" || input.Sign == "" {
-		return CreateOrderResult{}, fail(CodeInvalidArgument, "参数不完整")
-	}
-	// 落库字段有长度上限（pay_id VARBINARY(255)、param VARCHAR(255)），
-	// 在用例层提前拒绝，避免严格模式下变成 500 依赖错误。
-	if len(input.PayID) > 255 || len(input.Param) > 255 || len(input.Price) > 64 {
-		return CreateOrderResult{}, fail(CodeInvalidArgument, "参数长度超出限制")
-	}
-
-	typeNumber, err := strconv.Atoi(input.Type)
-	if err != nil || !payment.Type(typeNumber).Valid() {
-		return CreateOrderResult{}, fail(CodeInvalidArgument, "支付类型错误")
-	}
-	paymentType := payment.Type(typeNumber)
-	priceCents, err := order.ParseAmountCents(input.Price)
-	if err != nil || priceCents <= 0 {
-		return CreateOrderResult{}, fail(CodeInvalidArgument, "价格错误")
-	}
-
-	settings, err := s.settings.GetMany(ctx, []string{
-		setting.MerchantKey,
-		setting.MonitorStateKey,
-		setting.PriceAdjustKey,
-		setting.NotifyURLKey,
-		setting.ReturnURLKey,
-		setting.WechatPayURLKey,
-		setting.AlipayPayURLKey,
-		setting.AlipayAccountKey,
-		setting.CloseMinutesKey,
-	})
-	if err != nil {
-		return CreateOrderResult{}, wrap(CodeDependency, "读取系统设置失败", err)
-	}
-	merchantKey := settings[setting.MerchantKey]
-	if merchantKey == "" {
-		return CreateOrderResult{}, fail(CodeConfiguration, "系统未配置密钥")
-	}
-	if !validCallbackURL(input.NotifyURL) || !validCallbackURL(input.ReturnURL) {
-		return CreateOrderResult{}, fail(CodeInvalidArgument, "notifyUrl 与 returnUrl 只允许 http/https 地址")
-	}
-	if !validCreateSign(input, merchantKey) {
-		if usesLegacyCreateSign(input, merchantKey) {
-			return CreateOrderResult{}, fail(CodeDeprecatedSignAlgo, "检测到已废弃的 v1 签名，请升级商户插件至 v2（HMAC-SHA-256，签名域包含 notifyUrl 与 returnUrl）")
-		}
-		return CreateOrderResult{}, fail(CodeInvalidSignature, "签名错误")
-	}
-	if settings[setting.MonitorStateKey] != "1" {
-		return CreateOrderResult{}, fail(CodeMonitorOffline, "监控端状态异常，请检查")
-	}
-
-	now := s.clock.Now()
-	orderID, err := s.orderIDs.NewOrderID(now)
-	if err != nil {
-		return CreateOrderResult{}, wrap(CodeDependency, "生成订单号失败", err)
-	}
-	var created order.Order
-	for attempt := 0; attempt < publicTokenCreateRetryMax; attempt++ {
-		publicToken, tokenErr := newPublicToken(s.publicTokens)
-		if tokenErr != nil {
-			return CreateOrderResult{}, wrap(CodeDependency, "生成公开订单令牌失败", tokenErr)
-		}
-
-		err = s.transactions.WithinTransaction(ctx, func(txCtx context.Context) error {
-			// 原生接口固定是系统商户（merchant_id=0），重复单号检查也只在这个维度内成立。
-			if _, findErr := s.orders.FindByPayIDForUpdate(txCtx, 0, input.PayID); findErr == nil {
-				return fail(CodeDuplicateOrder, "商户订单号已存在，请勿重复提交")
-			} else if !errors.Is(findErr, port.ErrNotFound) {
-				return wrap(CodeDependency, "检查商户订单号失败", findErr)
-			}
-
-			reallyPriceCents, lockErr := s.acquirePrice(txCtx, orderID, paymentType, priceCents, settings[setting.PriceAdjustKey])
-			if lockErr != nil {
-				return lockErr
-			}
-
-			payURL, isAuto, payURLErr := s.resolvePayURL(txCtx, paymentType, reallyPriceCents, settings)
-			if payURLErr != nil {
-				return payURLErr
-			}
-
-			notifyURL := input.NotifyURL
-			if notifyURL == "" {
-				notifyURL = settings[setting.NotifyURLKey]
-			}
-			returnURL := input.ReturnURL
-			if returnURL == "" {
-				returnURL = settings[setting.ReturnURLKey]
-			}
-			if !validCallbackURL(notifyURL) || !validCallbackURL(returnURL) {
-				return fail(CodeConfiguration, "系统配置的 notifyUrl 或 returnUrl 无效")
-			}
-
-			value := order.Order{
-				OrderID:          orderID,
-				PublicToken:      publicToken,
-				PayID:            input.PayID,
-				Type:             paymentType,
-				PriceCents:       priceCents,
-				ReallyPriceCents: reallyPriceCents,
-				PriceText:        input.Price,
-				ReallyPriceText:  order.FormatCents(reallyPriceCents),
-				State:            order.StatusPending,
-				Param:            input.Param,
-				PayURL:           payURL,
-				IsAuto:           isAuto,
-				NotifyURL:        notifyURL,
-				ReturnURL:        returnURL,
-				CreatedAt:        now,
-			}
-			created, err = s.orders.Create(txCtx, value)
-			if errors.Is(err, port.ErrPublicTokenConflict) {
-				return port.ErrPublicTokenConflict
-			}
-			if errors.Is(err, port.ErrConflict) {
-				return fail(CodeConflict, "创建订单冲突")
-			}
-			if err != nil {
-				return wrap(CodeDependency, "创建订单失败", err)
-			}
-			return nil
-		})
-		if errors.Is(err, port.ErrPublicTokenConflict) {
-			continue
-		}
-		if err != nil {
-			return CreateOrderResult{}, err
-		}
-		break
-	}
-	if errors.Is(err, port.ErrPublicTokenConflict) {
-		return CreateOrderResult{}, fail(CodeDependency, "生成唯一公开订单令牌失败")
-	}
-
-	redirectURL := ""
-	if s.frontendURL != "" {
-		// 公开收银台链接只携带随机令牌，不再把可预测的内部订单号当作凭据。
-		redirectURL = s.frontendURL + "/#/payment/" + created.PublicToken
-	}
-	return CreateOrderResult{
-		Order:          created,
-		Price:          input.Price,
-		ReallyPrice:    order.FormatCents(created.ReallyPriceCents),
-		TimeoutMinutes: closeMinutes(settings[setting.CloseMinutesKey]),
-		RedirectURL:    redirectURL,
-	}, nil
 }
 
 func (s *OrderService) Get(ctx context.Context, publicToken string) (OrderView, error) {
@@ -440,38 +274,17 @@ func (s *OrderService) ReturnURL(ctx context.Context, publicToken string) (Retur
 		return ReturnURLResult{}, fail(CodeInvalidState, "订单尚未支付，无法生成回跳签名")
 	}
 
+	// 只支持 EPay 订单：VMQ 原生协议已下线，历史原生订单不再提供回跳签名能力
+	// （拿 settings.key 签原生字段已无协议含义，签出来也没人认）。
 	switch value.Protocol {
 	case merchant.ProtocolEPayV1, merchant.ProtocolEPayV2:
-		// EPay 订单必须按商户协议签名：拿 settings.key 签原生字段，商户验签必然失败，
-		// 用户付了钱却被回跳到「支付失败」页（设计 §6.4）。
 		signed, signErr := s.epayReturnURL(ctx, value)
 		if signErr != nil {
 			return ReturnURLResult{}, signErr
 		}
 		return ReturnURLResult{ReturnURL: signed}, nil
 	}
-
-	merchantKey, err := s.settings.Get(ctx, setting.MerchantKey)
-	if errors.Is(err, port.ErrNotFound) || merchantKey == "" {
-		return ReturnURLResult{}, fail(CodeConfiguration, "系统未配置密钥")
-	}
-	if err != nil {
-		return ReturnURLResult{}, wrap(CodeDependency, "读取系统密钥失败", err)
-	}
-
-	typeText := strconv.Itoa(int(value.Type))
-	price := amountText(value.PriceText, value.PriceCents)
-	reallyPrice := amountText(value.ReallyPriceText, value.ReallyPriceCents)
-	signNew := payment.CallbackSignV2(value.PayID, value.Param, typeText, price, reallyPrice, merchantKey)
-	baseQuery := "payId=" + url.QueryEscape(value.PayID) +
-		"&param=" + url.QueryEscape(value.Param) +
-		"&type=" + url.QueryEscape(typeText) +
-		"&price=" + url.QueryEscape(price) +
-		"&reallyPrice=" + url.QueryEscape(reallyPrice)
-	newURL := appendReturnQuery(value.ReturnURL, baseQuery+"&sign="+url.QueryEscape(signNew))
-
-	// 回跳签名已嵌入 URL 查询参数，匿名接口不再重复暴露独立签名字段。
-	return ReturnURLResult{ReturnURL: newURL}, nil
+	return ReturnURLResult{}, fail(CodeInvalidState, "历史 VMQ 订单不支持回跳签名，请使用 EPay 订单")
 }
 
 // epayReturnURL 生成 EPay 订单的同步回跳地址。
@@ -571,20 +384,14 @@ func (s *OrderService) acquirePrice(ctx context.Context, orderID string, payment
 			return candidate, nil
 		}
 	}
-	return 0, fail(CodeOverloaded, "订单超出负荷，请稍后重试")
+	return 0, fail(CodeOverloaded, "该金额正在支付中，请稍后重试")
 }
 
-// resolvePayURL 按「精确金额固定码 → 码库通用码 → 系统设置兜底码」的顺序选择收款地址。
-func (s *OrderService) resolvePayURL(ctx context.Context, paymentType payment.Type, amountCents int64, settings map[string]string) (string, bool, error) {
-	fixed, err := s.qrcodes.FindEnabledByAmount(ctx, paymentType, amountCents)
-	if err == nil && fixed.PayURL != "" {
-		return fixed.PayURL, false, nil
-	}
-	if err != nil && !errors.Is(err, port.ErrNotFound) {
-		return "", false, wrap(CodeDependency, "查询支付二维码失败", err)
-	}
-
-	// 通用码不含金额，付款人需手动输入，因此与系统设置兜底码一样标记为 isAuto。
+// resolvePayURL 选择收款地址：通用收款码 → 系统设置兜底码 → 支付宝转账 scheme。
+//
+// 已取消「一码一金额」：同渠道所有订单共用同一张通用码（qrcodes.price_cent=0），
+// 实付金额由收银台按订单展示，金额区分仍靠 price_locks 的唯一金额 + 微调。
+func (s *OrderService) resolvePayURL(ctx context.Context, paymentType payment.Type, settings map[string]string) (string, bool, error) {
 	generic, err := s.qrcodes.FindEnabledByAmount(ctx, paymentType, qrcode.AnyAmountCents)
 	if err == nil && generic.PayURL != "" {
 		return generic.PayURL, true, nil
@@ -621,25 +428,6 @@ func (s *OrderService) readCloseMinutes(ctx context.Context) (int, error) {
 		return 0, wrap(CodeDependency, "读取订单超时设置失败", err)
 	}
 	return closeMinutes(value), nil
-}
-
-func validCreateSign(input CreateOrderInput, key string) bool {
-	expected := payment.CreateSignV2(
-		input.PayID,
-		input.Param,
-		input.Type,
-		input.Price,
-		input.NotifyURL,
-		input.ReturnURL,
-		key,
-	)
-	return payment.SignEqual(input.Sign, expected)
-}
-
-// usesLegacyCreateSign 用于把「旧 SDK 未升级」与「密钥配错」区分开，只影响报错文案，不构成放行路径。
-func usesLegacyCreateSign(input CreateOrderInput, key string) bool {
-	legacy := payment.LegacyCreateSign(input.PayID, input.Param, input.Type, input.Price, key)
-	return payment.SignEqual(input.Sign, legacy)
 }
 
 // validCallbackURL 限制回调与回跳地址只能是 http(s)，阻断 javascript: 等伪协议经支付页跳转执行。
@@ -848,6 +636,11 @@ func (s *OrderService) ReissueByID(ctx context.Context, id int64) error {
 		if value.State == order.StatusPaid || value.State == order.StatusNotifyFailed {
 			return fail(CodeInvalidState, "订单已付款，请勿重复补单")
 		}
+		// 原生协议已下线：历史 V1 原生订单没有可用的回调签名器，补单会把「已通知」变成空头承诺。
+		// 请按「无订单转账」人工核对，或改走 EPay 商户订单。
+		if value.Protocol == merchant.ProtocolNative {
+			return fail(CodeInvalidState, "历史 VMQ 订单不支持补单，请按无订单转账人工核对")
+		}
 
 		originalState := value.State
 		changed, transitionErr := s.orders.Transition(txCtx, value.ID, originalState, order.StatusPaid, now)
@@ -871,17 +664,8 @@ func (s *OrderService) ReissueByID(ctx context.Context, id int64) error {
 			return nil
 		}
 
-		// 原生订单才需要全局密钥；EPay 订单用商户自己的密钥，缺失时由构造器判失败。
-		nativeKey := ""
-		if value.Protocol == merchant.ProtocolNative {
-			nativeKey, err = s.settings.Get(txCtx, setting.MerchantKey)
-			if err != nil && !errors.Is(err, port.ErrNotFound) {
-				return wrap(CodeDependency, "读取系统密钥失败", err)
-			}
-		}
-
-		// 重签必须按 protocol 选签名器，否则 EPay 订单会被原生 HMAC 报文投给商户。
-		topic, payload, buildErr := buildNotificationFor(txCtx, value, nativeKey, s.merchants, s.merchantKeys, s.masterKeys, now)
+		// 重签必须按 protocol 选签名器；非 EPay 订单已在上面拒绝。
+		topic, payload, buildErr := buildNotificationFor(txCtx, value, s.merchants, s.merchantKeys, s.masterKeys, now)
 		if buildErr != nil {
 			reissued, buildFailure = value, wrap(CodeConfiguration, "生成回调签名失败", buildErr)
 			return nil

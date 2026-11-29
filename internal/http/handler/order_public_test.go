@@ -83,7 +83,6 @@ func TestPublicOrderCheckWhitelist(t *testing.T) {
 func TestNewOrderHandlers(t *testing.T) {
 	handlers := newOrderHandlers(nil)
 	for name, routeHandler := range map[string]gin.HandlerFunc{
-		"create":         handlers.CreateAPI,
 		"get":            handlers.GetAPI,
 		"list":           handlers.ListAPI,
 		"statistics":     handlers.StatisticsAPI,

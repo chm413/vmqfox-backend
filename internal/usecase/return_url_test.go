@@ -98,25 +98,16 @@ func parseReturnURLEscape(t *testing.T, raw string) (url.Values, *url.URL) {
 	return parsed.Query(), parsed
 }
 
-// TestReturnURLNativeKeepsExistingSignature 锁定原生回跳行为不变（settings.key + HMAC）。
-func TestReturnURLNativeKeepsExistingSignature(t *testing.T) {
+// TestReturnURLRejectsLegacyNativeOrders 锁定原生协议下线后的行为：
+// 历史原生订单不再生成 HMAC 回跳签名，避免把已经没有协议含义的报文交给用户。
+func TestReturnURLRejectsLegacyNativeOrders(t *testing.T) {
 	service := newReturnURLService(t, returnURLTestOrder(merchant.ProtocolNative),
 		newMapSettings(map[string]string{setting.MerchantKey: testMerchantKey}), nil, nil, nil)
 
-	result, err := service.ReturnURL(context.Background(), testToken(41))
-	if err != nil {
-		t.Fatalf("原生回跳不应失败: %v", err)
-	}
-	query, parsed := parseReturnURLEscape(t, result.ReturnURL)
-	if parsed.Host != "shop.test" || query.Get("from") != "epay" {
-		t.Fatalf("原有查询参数必须保留，实际 %s", result.ReturnURL)
-	}
-	want := payment.CallbackSignV2("M20261113001", "", strconv.Itoa(int(payment.Alipay)), "10.00", "10.01", testMerchantKey)
-	if query.Get("sign") != want {
-		t.Fatalf("原生回跳签名应与改造前一致，实际 %q", query.Get("sign"))
-	}
-	if query.Get("payId") != "M20261113001" || query.Get("reallyPrice") != "10.01" {
-		t.Fatalf("原生回跳字段集应保持不变，实际 %v", query)
+	if _, err := service.ReturnURL(context.Background(), testToken(41)); err == nil {
+		t.Fatal("历史原生订单不应再生成回跳签名")
+	} else if code, _ := ErrorCodeOf(err); code != CodeInvalidState {
+		t.Fatalf("应为 CodeInvalidState，实际 code=%v err=%v", code, err)
 	}
 }
 

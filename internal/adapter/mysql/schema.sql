@@ -140,12 +140,9 @@ CREATE TABLE IF NOT EXISTS merchant_keys (
 
 INSERT IGNORE INTO settings (setting_key, setting_value) VALUES
   ('key', ''),
-  ('notifyUrl', ''),
-  ('returnUrl', ''),
   ('lastheart', '0'),
   ('lastpay', '0'),
   ('jkstate', '-1'),
   ('close', '5'),
-  ('payQf', '1'),
   ('wxpay', ''),
   ('zfbpay', '');

@@ -19,11 +19,8 @@ type SettingsView struct {
 type UpdateSettingsInput struct {
 	Username     string
 	Password     string
-	NotifyURL    string
-	ReturnURL    string
 	MerchantKey  string
 	CloseMinutes string
-	PriceAdjust  string
 	WechatPayURL string
 	AlipayPayURL string
 	// AlipayAccount 是收款方支付宝账号，用于生成转账确认单深度链接。
@@ -87,9 +84,6 @@ func (s *SettingsService) Update(ctx context.Context, input UpdateSettingsInput)
 	if err != nil || closeMinutes <= 0 {
 		return fail(CodeInvalidArgument, "订单有效期无效")
 	}
-	if input.PriceAdjust != "1" && input.PriceAdjust != "2" {
-		return fail(CodeInvalidArgument, "金额区分方式无效")
-	}
 	alipayAccount := strings.TrimSpace(input.AlipayAccount)
 	if len([]byte(alipayAccount)) > 128 {
 		return fail(CodeInvalidArgument, "支付宝收款账号长度不能超过 128 个字节")
@@ -127,11 +121,8 @@ func (s *SettingsService) Update(ctx context.Context, input UpdateSettingsInput)
 		}
 
 		if err := s.settings.SetMany(txCtx, map[string]string{
-			setting.NotifyURLKey:     input.NotifyURL,
-			setting.ReturnURLKey:     input.ReturnURL,
 			setting.MerchantKey:      input.MerchantKey,
 			setting.CloseMinutesKey:  strconv.Itoa(closeMinutes),
-			setting.PriceAdjustKey:   input.PriceAdjust,
 			setting.WechatPayURLKey:  input.WechatPayURL,
 			setting.AlipayPayURLKey:  input.AlipayPayURL,
 			setting.AlipayAccountKey: alipayAccount,

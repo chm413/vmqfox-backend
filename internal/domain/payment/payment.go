@@ -7,7 +7,10 @@ import (
 	"encoding/hex"
 )
 
-// SignVersion2 是当前唯一被接受的签名版本：HMAC-SHA-256，密钥作为 HMAC 密钥而不拼入明文。
+// SignVersion2 是挂机端与网关之间唯一被接受的签名版本：
+// HMAC-SHA-256，密钥作为 HMAC 密钥而不拼入明文。
+//
+// VMQ 原生下单协议已下线，本包只保留挂机端心跳/到账推送的签名原语。
 const SignVersion2 = "2"
 
 type Type int8
@@ -19,26 +22,6 @@ const (
 
 func (t Type) Valid() bool {
 	return t == Wechat || t == Alipay
-}
-
-// CreateSignV2 把 notifyUrl 与 returnUrl 纳入签名域，使回调地址与回跳地址无法在传输途中被改写。
-func CreateSignV2(payID, param, paymentType, price, notifyURL, returnURL, key string) string {
-	return hmacHex(key,
-		"payId="+payID+
-			"&param="+param+
-			"&type="+paymentType+
-			"&price="+price+
-			"&notifyUrl="+notifyURL+
-			"&returnUrl="+returnURL)
-}
-
-func CallbackSignV2(payID, param, paymentType, price, reallyPrice, key string) string {
-	return hmacHex(key,
-		"payId="+payID+
-			"&param="+param+
-			"&type="+paymentType+
-			"&price="+price+
-			"&reallyPrice="+reallyPrice)
 }
 
 func HeartbeatSignV2(timestamp, key string) string {

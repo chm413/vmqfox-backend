@@ -123,7 +123,7 @@ func TestNotificationStopsAtMaxAttempts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("构造通知用例失败: %v", err)
 	}
-	deadMessage := port.OutboxMessage{ID: "m1", Topic: notificationTopic, AggregateID: "order-1", Attempts: 2, LeaseToken: "lease"}
+	deadMessage := port.OutboxMessage{ID: "m1", Topic: epayV1NotifyTopic, AggregateID: "order-1", Attempts: 2, LeaseToken: "lease"}
 	deadOutbox.pendingDeliveries = []port.OutboxMessage{deadMessage}
 
 	stats, err := deadService.DeliverNext(context.Background(), time.Minute)
@@ -146,7 +146,7 @@ func TestNotificationStopsAtMaxAttempts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("构造通知用例失败: %v", err)
 	}
-	retryMessage := port.OutboxMessage{ID: "m2", Topic: notificationTopic, AggregateID: "order-1", Attempts: 0, LeaseToken: "lease"}
+	retryMessage := port.OutboxMessage{ID: "m2", Topic: epayV1NotifyTopic, AggregateID: "order-1", Attempts: 0, LeaseToken: "lease"}
 	retryOutbox.pendingDeliveries = []port.OutboxMessage{retryMessage}
 
 	if _, err := retryService.DeliverNext(context.Background(), time.Minute); err != nil {

@@ -148,12 +148,9 @@ CREATE TABLE merchant_keys (
 -- 初始设置只提供非凭据默认值；生产通讯密钥与收款配置通过管理设置流程写入。
 INSERT INTO settings (setting_key, setting_value) VALUES
   ('key', ''),
-  ('notifyUrl', ''),
-  ('returnUrl', ''),
   ('lastheart', '0'),
   ('lastpay', '0'),
   ('jkstate', '-1'),
   ('close', '5'),
-  ('payQf', '1'),
   ('wxpay', ''),
   ('zfbpay', '');

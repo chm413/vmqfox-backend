@@ -19,11 +19,15 @@ func NewQRCodeRepository(db *gorm.DB) *QRCodeRepository {
 	return &QRCodeRepository{db: db}
 }
 
+// FindEnabledByAmount 取该渠道启用的收款码。
+//
+// 已取消一码一金额：调用方只传 AnyAmountCents（0）。同一渠道若有多张启用码，
+// 统一取最新添加的一张（id DESC），避免「旧码静默压住新码」这种只能靠猜的现象。
 func (r *QRCodeRepository) FindEnabledByAmount(ctx context.Context, typ payment.Type, amountCents int64) (qrcode.QRCode, error) {
 	var row QRCodeRow
 	err := databaseFromContext(ctx, r.db).
 		Where("payment_type = ? AND state = ? AND price_cent = ?", int(typ), int(qrcode.StateEnabled), amountCents).
-		Order("id ASC").
+		Order("id DESC").
 		Take(&row).Error
 	return row.ToDomain(), mapDatabaseError(err)
 }

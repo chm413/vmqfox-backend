@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hulisang/vmqfox-backend/internal/domain/merchant"
 	"github.com/hulisang/vmqfox-backend/internal/domain/order"
 	"github.com/hulisang/vmqfox-backend/internal/domain/payment"
 	"github.com/hulisang/vmqfox-backend/internal/domain/setting"
@@ -69,6 +70,10 @@ func (duplicateEvents) PruneBefore(context.Context, time.Time) (int64, error) { 
 func newMatchService(t *testing.T, orders *matchOrders, events port.PaymentEventRepository, now time.Time, tokens *scriptedTokens) (*MonitorService, *recordingOutbox) {
 	t.Helper()
 	outbox := &recordingOutbox{}
+	box := newTestSecretBox(t)
+	keys := epayMerchantKeys{values: map[string]merchant.Key{
+		epayKeySlot(testMerchantID, merchant.ProtocolEPayV1): sealTestKey(t, box, testMerchantID, merchant.ProtocolEPayV1, []byte(testV1Secret)),
+	}}
 	service, err := NewMonitorService(MonitorServiceDeps{
 		Transactions: &passthroughTransactions{},
 		Orders:       orders,
@@ -79,6 +84,9 @@ func newMatchService(t *testing.T, orders *matchOrders, events port.PaymentEvent
 		Clock:        fakeClock{now: now},
 		PublicTokens: tokens,
 		SignTTL:      5 * time.Minute,
+		Merchants:    newEPayMerchants(testMerchantID),
+		MerchantKeys: keys,
+		MasterKeys:   box,
 	})
 	if err != nil {
 		t.Fatalf("构造监控用例失败: %v", err)
@@ -91,8 +99,10 @@ func TestPushOnlyMatchesOrdersCreatedBeforePayment(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 
 	later := order.Order{
-		ID: 2, OrderID: "later", PayID: "later", Type: payment.Alipay,
-		ReallyPriceCents: 321, State: order.StatusPending,
+		ID: 2, MerchantID: testMerchantID, Protocol: merchant.ProtocolEPayV1,
+		OrderID: "later", PayID: "later", Type: payment.Alipay, EpayType: "alipay",
+		MerchantOrderName: "测试商品",
+		ReallyPriceCents:  321, State: order.StatusPending,
 		NotifyURL: "https://merchant.test/notify",
 		CreatedAt: now.Add(2 * time.Minute), // 付款之后才创建
 	}
@@ -137,8 +147,10 @@ func TestPushOnlyMatchesOrdersCreatedBeforePayment(t *testing.T) {
 func TestPushReopensOrderClosedByExpiryRace(t *testing.T) {
 	now := time.Unix(1_700_000_500, 0)
 	closed := order.Order{
-		ID: 3, OrderID: "closed", PayID: "closed", Type: payment.Alipay,
-		ReallyPriceCents: 321, State: order.StatusClosed,
+		ID: 3, MerchantID: testMerchantID, Protocol: merchant.ProtocolEPayV1,
+		OrderID: "closed", PayID: "closed", Type: payment.Alipay, EpayType: "alipay",
+		MerchantOrderName: "测试商品",
+		ReallyPriceCents:  321, State: order.StatusClosed,
 		NotifyURL: "https://merchant.test/notify",
 		CreatedAt: now.Add(-5 * time.Minute),
 	}
