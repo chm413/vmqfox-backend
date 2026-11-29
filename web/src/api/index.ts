@@ -289,6 +289,18 @@ export interface MerchantRotateResult {
   publicKey?: string
 }
 
+/**
+ * 追加开通另一个协议的结果。
+ * 与轮换一样：V1 的 secret 只出现这一次，V2 的 publicKey 可反复导出。
+ */
+export interface MerchantEnableResult {
+  merchantNo: string
+  protocol: number
+  hint: string
+  secret?: string
+  publicKey?: string
+}
+
 export const merchantApi = {
   list: async () => {
     const res = await api.get<ApiResponse<{ total: number; items: MerchantItem[] }>>('/merchant/list')
@@ -328,6 +340,17 @@ export const merchantApi = {
   },
   publicKey: async (id: number) => {
     const res = await api.get<ApiResponse<{ publicKey: string }>>(`/merchant/key/public/${id}`)
+    return res.data.data
+  },
+  /**
+   * 在原商户上追加开通另一个协议。
+   * 重建商户会改变 pid（对账主键），所以「先 V1 后 V2」必须走这条路径。
+   */
+  enableProtocol: async (
+    id: number,
+    data: { protocol: 1 | 2; peerPublicKey?: string }
+  ) => {
+    const res = await api.post<ApiResponse<MerchantEnableResult>>(`/merchant/protocol/${id}`, data)
     return res.data.data
   },
 }
