@@ -230,6 +230,12 @@ type MerchantKeyRepository interface {
 	// V2 必须用每行自己的 peer_public_key 验签，不能统一用当前代公钥。
 	FindAllForVerify(ctx context.Context, merchantID int64, protocol merchant.Protocol) ([]merchant.Key, error)
 	Upsert(ctx context.Context, value merchant.Key) error
+	// OpenProtocol 为已有商户插入一个此前未开通协议的当前代密钥。
+	//
+	// 这是「追加开通」而不是「轮换」：实现必须在事务内以商户行为串行化令牌，
+	// 并拒绝已存在的当前代行（返回 ErrConflict）。否则两个管理员并发开通时，
+	// 后写者会静默覆盖先写者，而先写者已经拿到并交付了那把失效的明文密钥。
+	OpenProtocol(ctx context.Context, merchantID int64, protocol merchant.Protocol, next merchant.Key) error
 	// UpdatePeerPublicKey 覆盖该商户该协议**全部代**的商户公钥（V2 专用）。
 	//
 	// 必须覆盖全部代：验签会逐代尝试，只改当前代会让上一代残留的旧公钥继续可用——

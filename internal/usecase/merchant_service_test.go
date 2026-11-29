@@ -11,7 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hulisang/vmqfox-backend/internal/domain/epay"
 	"github.com/hulisang/vmqfox-backend/internal/domain/merchant"
+	"github.com/hulisang/vmqfox-backend/internal/domain/order"
 	"github.com/hulisang/vmqfox-backend/internal/domain/secret"
 	"github.com/hulisang/vmqfox-backend/internal/port"
 )
@@ -96,6 +98,7 @@ type merchantServiceTestKeys struct {
 	rows      map[string]merchant.Key
 	upsertErr error
 	rotateErr error
+	openErr   error
 	rotated   []merchant.Key
 }
 
@@ -130,6 +133,22 @@ func (k *merchantServiceTestKeys) Upsert(_ context.Context, value merchant.Key) 
 		return k.upsertErr
 	}
 	k.rows[merchantServiceTestKeyID(value.MerchantID, value.Protocol, value.Generation)] = value
+	return nil
+}
+
+// OpenProtocol 与真实仓储一致：仅当当前代不存在时写入，否则返回冲突。
+func (k *merchantServiceTestKeys) OpenProtocol(_ context.Context, merchantID int64, protocol merchant.Protocol, next merchant.Key) error {
+	if k.openErr != nil {
+		return k.openErr
+	}
+	slot := merchantServiceTestKeyID(merchantID, protocol, merchant.GenerationCurrent)
+	if _, ok := k.rows[slot]; ok {
+		return port.ErrConflict
+	}
+	next.MerchantID = merchantID
+	next.Protocol = protocol
+	next.Generation = merchant.GenerationCurrent
+	k.rows[slot] = next
 	return nil
 }
 
@@ -737,5 +756,254 @@ func TestMerchantServiceRejectsPlatformKeyAsPeerKey(t *testing.T) {
 		PeerPublicKey: &freshText,
 	}); err != nil {
 		t.Fatalf("合法公钥应能保存，实际 %v", err)
+	}
+}
+
+// TestMerchantServiceEnableProtocolOpensSecondProtocol 锁定「不换 pid 追加开通」：
+//
+// 接入方先用 V1 跑通、后来要上 V2 时，重建商户会换 merchant_no（对账主键），
+// 所以必须在原商户上追加。追加不得影响已开通协议，也不得把已有密钥降级。
+func TestMerchantServiceEnableProtocolOpensSecondProtocol(t *testing.T) {
+	ctx := context.Background()
+	box := newMerchantServiceTestBox(t)
+	service, _, keys := newMerchantServiceUnderTest(t, box)
+
+	created, err := service.Create(ctx, CreateMerchantInput{
+		Name:         "先 V1 后 V2",
+		Protocol:     merchant.ProtocolEPayV1,
+		CloseMinutes: 30,
+	})
+	if err != nil {
+		t.Fatalf("创建 V1 商户失败: %v", err)
+	}
+	_, peerPublic, err := merchant.NewRSAKeyPair()
+	if err != nil {
+		t.Fatalf("生成商户密钥对失败: %v", err)
+	}
+
+	opened, err := service.EnableProtocol(ctx, created.Merchant.ID, merchant.ProtocolEPayV2, string(peerPublic))
+	if err != nil {
+		t.Fatalf("追加开通 V2 失败: %v", err)
+	}
+	if opened.MerchantNo != created.Merchant.No || opened.Protocol != merchant.ProtocolEPayV2 {
+		t.Fatalf("开通结果归属错误: %+v（期望商户 %s / V2）", opened, created.Merchant.No)
+	}
+	if opened.PublicKey == "" || opened.Hint == "" {
+		t.Fatalf("V2 开通必须返回平台公钥与指纹: %+v", opened)
+	}
+	if opened.Secret != "" {
+		t.Fatal("V2 没有共享密钥，不得下发 secret")
+	}
+
+	// 平台公钥必须与导出接口一致：两条路径都从同一把私钥重算，不能出现两个版本。
+	exported, err := service.PlatformPublicKey(ctx, created.Merchant.ID)
+	if err != nil {
+		t.Fatalf("导出平台公钥失败: %v", err)
+	}
+	if exported != opened.PublicKey {
+		t.Fatal("开通返回的平台公钥与导出接口不一致")
+	}
+
+	// V1 必须原样保留；V2 必须落在当前代并带上商户公钥。
+	if _, err := keys.FindActive(ctx, created.Merchant.ID, merchant.ProtocolEPayV1); err != nil {
+		t.Fatalf("追加 V2 后 V1 密钥不应消失: %v", err)
+	}
+	v2, err := keys.FindActive(ctx, created.Merchant.ID, merchant.ProtocolEPayV2)
+	if err != nil {
+		t.Fatalf("V2 当前代密钥未写入: %v", err)
+	}
+	if v2.Generation != merchant.GenerationCurrent || strings.TrimSpace(v2.PeerPublicKey) == "" {
+		t.Fatalf("V2 密钥行不完整: generation=%d peer=%q", v2.Generation, v2.PeerPublicKey)
+	}
+
+	// 重复开通不是幂等：必须报「已开通」，否则会静默覆盖商户端正在用的密钥。
+	if _, err := service.EnableProtocol(ctx, created.Merchant.ID, merchant.ProtocolEPayV2, string(peerPublic)); err == nil {
+		t.Fatal("重复开通 V2 必须被拒绝")
+	} else if code, _ := ErrorCodeOf(err); code != CodeInvalidState {
+		t.Fatalf("重复开通应为 CodeInvalidState，实际 code=%v err=%v", code, err)
+	}
+
+	// 管理端列表应同时显示两个协议已开通。
+	views, err := service.List(ctx)
+	if err != nil || len(views) != 1 {
+		t.Fatalf("商户列表异常: views=%d err=%v", len(views), err)
+	}
+	if !views[0].V1Enabled || !views[0].V2Enabled {
+		t.Fatalf("列表应显示 V1/V2 均已开通: %+v", views[0])
+	}
+}
+
+// TestMerchantServiceEnableProtocolRejectsBadInput 锁定追加开通的失败面：
+// 非法协议、无效公钥必须在生成/写库之前拒绝；并发冲突要映射成可重试的业务错误。
+func TestMerchantServiceEnableProtocolRejectsBadInput(t *testing.T) {
+	ctx := context.Background()
+	box := newMerchantServiceTestBox(t)
+	service, _, keys := newMerchantServiceUnderTest(t, box)
+
+	created, err := service.Create(ctx, CreateMerchantInput{Name: "V1 商户", Protocol: merchant.ProtocolEPayV1})
+	if err != nil {
+		t.Fatalf("创建 V1 商户失败: %v", err)
+	}
+
+	if _, err := service.EnableProtocol(ctx, created.Merchant.ID, merchant.ProtocolNative, ""); err == nil {
+		t.Fatal("原生协议不允许追加开通")
+	} else if code, _ := ErrorCodeOf(err); code != CodeInvalidArgument {
+		t.Fatalf("非法协议应为 CodeInvalidArgument，实际 code=%v", code)
+	}
+
+	if _, err := service.EnableProtocol(ctx, created.Merchant.ID, merchant.ProtocolEPayV2, "not-a-pem"); err == nil {
+		t.Fatal("无效商户公钥必须被拒绝")
+	} else if code, _ := ErrorCodeOf(err); code != CodeInvalidArgument {
+		t.Fatalf("无效公钥应为 CodeInvalidArgument，实际 code=%v", code)
+	}
+	if _, err := keys.FindActive(ctx, created.Merchant.ID, merchant.ProtocolEPayV2); !errors.Is(err, port.ErrNotFound) {
+		t.Fatalf("失败时不得残留 V2 密钥行: %v", err)
+	}
+
+	// 并发开通：仓储返回冲突时必须是 CodeConflict，而不是 500。
+	_, peerPublic, err := merchant.NewRSAKeyPair()
+	if err != nil {
+		t.Fatalf("生成商户密钥对失败: %v", err)
+	}
+	keys.openErr = port.ErrConflict
+	if _, err := service.EnableProtocol(ctx, created.Merchant.ID, merchant.ProtocolEPayV2, string(peerPublic)); err == nil {
+		t.Fatal("并发冲突必须报错")
+	} else if code, _ := ErrorCodeOf(err); code != CodeConflict {
+		t.Fatalf("并发冲突应为 CodeConflict，实际 code=%v err=%v", code, err)
+	}
+}
+
+// TestMerchantServiceEnableProtocolRequiresMasterKey 锁定部署缺主密钥时的失败面：
+// 必须在写库之前拒绝，且文案要指向环境变量，而不是让管理员去猜参数。
+func TestMerchantServiceEnableProtocolRequiresMasterKey(t *testing.T) {
+	service, err := NewMerchantService(MerchantServiceDeps{
+		Merchants: newMerchantServiceTestRepo(),
+		Keys:      newMerchantServiceTestKeys(),
+	})
+	if err != nil {
+		t.Fatalf("构造用例失败: %v", err)
+	}
+	if _, err := service.EnableProtocol(context.Background(), 1, merchant.ProtocolEPayV2, "x"); err == nil {
+		t.Fatal("未配置主密钥时必须拒绝开通")
+	} else if code, _ := ErrorCodeOf(err); code != CodeConfiguration {
+		t.Fatalf("应为 CodeConfiguration，实际 code=%v err=%v", code, err)
+	}
+}
+
+// TestEnabledProtocolServesEPayRequests 串起「管理端开通 → EPay 验签入口」：
+// 同一个商户先用 V1 共享密钥签下单报文，再在原商户上追加 V2、用商户私钥签同一报文，
+// 真实 EPayService 必须分别认出 V1 / V2 并回传正确协议。
+//
+// 这条用例补的是「开通成功但协议实际不可用」的空洞：只断言密钥行落库，
+// 无法证明验签路径真的读到了新协议；而协议回传错了，商户收到的回调会验不过。
+func TestEnabledProtocolServesEPayRequests(t *testing.T) {
+	ctx := context.Background()
+	box := newMerchantServiceTestBox(t)
+	merchantService, repo, keys := newMerchantServiceUnderTest(t, box)
+
+	created, err := merchantService.Create(ctx, CreateMerchantInput{
+		Name:     "协议联调商户",
+		Protocol: merchant.ProtocolEPayV1,
+	})
+	if err != nil {
+		t.Fatalf("创建 V1 商户失败: %v", err)
+	}
+
+	core, err := NewOrderService(OrderServiceDeps{
+		Transactions: &passthroughTransactions{},
+		Orders:       &epayV1Orders{byKey: make(map[string]order.Order)},
+		PriceLocks:   &epayV1PriceLocks{taken: make(map[int64]bool)},
+		QRCodes:      &epayV1QRCodes{exact: make(map[int64]string)},
+		Settings:     newMapSettings(map[string]string{}),
+		Outbox:       &recordingOutbox{},
+		Clock:        fakeClock{now: epayTestNow},
+		OrderIDs:     fakeOrderIDs{value: "20261129000001"},
+		PublicTokens: &scriptedTokens{tokens: []string{testToken(1)}},
+		FrontendURL:  "https://pay.example.test",
+	})
+	if err != nil {
+		t.Fatalf("构造订单用例失败: %v", err)
+	}
+	epayService, err := NewEPayService(EPayServiceDeps{
+		Orders:       core,
+		Merchants:    repo,
+		MerchantKeys: keys,
+		MasterKeys:   box,
+		NotifyURLs:   epayV1NotifyURLs{},
+	})
+	if err != nil {
+		t.Fatalf("构造 EPay 用例失败: %v", err)
+	}
+
+	baseParams := map[string]string{
+		"pid":          created.Merchant.No,
+		"type":         "alipay",
+		"out_trade_no": "T20261129001",
+		"notify_url":   "https://m.example.com/notify",
+		"return_url":   "https://m.example.com/return",
+		"name":         "协议联调商品",
+		"money":        "12.50",
+	}
+
+	// V1：共享密钥签名必须被认出。
+	v1Params := make(map[string]string, len(baseParams)+2)
+	for name, value := range baseParams {
+		v1Params[name] = value
+	}
+	v1Sign, err := epay.SignV1(v1Params, created.SecretPlain)
+	if err != nil {
+		t.Fatalf("V1 签名失败: %v", err)
+	}
+	v1Params["sign"] = v1Sign
+	v1Params["sign_type"] = "MD5"
+	identity, protocol, err := epayService.Authenticate(ctx, v1Params)
+	if err != nil {
+		t.Fatalf("V1 验签应通过，实际 %v", err)
+	}
+	if identity.ID != created.Merchant.ID || protocol != merchant.ProtocolEPayV1 {
+		t.Fatalf("V1 商户身份/协议不正确: id=%d protocol=%v", identity.ID, protocol)
+	}
+
+	// 追加 V2，然后用商户私钥签同一报文。
+	merchantPrivate, merchantPublic, err := merchant.NewRSAKeyPair()
+	if err != nil {
+		t.Fatalf("生成商户密钥对失败: %v", err)
+	}
+	opened, err := merchantService.EnableProtocol(ctx, created.Merchant.ID, merchant.ProtocolEPayV2, string(merchantPublic))
+	if err != nil {
+		t.Fatalf("追加开通 V2 失败: %v", err)
+	}
+	if opened.PublicKey == "" {
+		t.Fatal("开通 V2 必须返回平台公钥")
+	}
+
+	v2Params := make(map[string]string, len(baseParams)+2)
+	for name, value := range baseParams {
+		v2Params[name] = value
+	}
+	v2Params["timestamp"] = strconv.FormatInt(epayTestNow.Unix(), 10)
+	v2Sign, err := epay.SignV2(v2Params, merchantPrivate)
+	if err != nil {
+		t.Fatalf("V2 签名失败: %v", err)
+	}
+	v2Params["sign"] = v2Sign
+	v2Params["sign_type"] = "RSA"
+
+	identity, protocol, err = epayService.Authenticate(ctx, v2Params)
+	if err != nil {
+		t.Fatalf("追加开通后 V2 验签应通过，实际 %v", err)
+	}
+	if identity.ID != created.Merchant.ID || protocol != merchant.ProtocolEPayV2 {
+		t.Fatalf("V2 商户身份/协议不正确: id=%d protocol=%v", identity.ID, protocol)
+	}
+
+	// 篡改金额必须失败：证明 V2 分支验的是真签名，而不是「有 sign 就放行」。
+	tampered := make(map[string]string, len(v2Params))
+	for name, value := range v2Params {
+		tampered[name] = value
+	}
+	tampered["money"] = "13.50"
+	if _, _, err := epayService.Authenticate(ctx, tampered); err == nil {
+		t.Fatal("篡改金额后 V2 必须验签失败")
 	}
 }

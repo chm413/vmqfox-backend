@@ -38,6 +38,11 @@ type merchantHandlerTestService struct {
 	publicKeyID    int64
 	publicKey      string
 	publicKeyErr   error
+	enableID       int64
+	enableProtocol merchant.Protocol
+	enablePeer     string
+	enableResult   usecase.EnableProtocolResult
+	enableErr      error
 }
 
 func (s *merchantHandlerTestService) Create(_ context.Context, input usecase.CreateMerchantInput) (usecase.CreateMerchantResult, error) {
@@ -64,6 +69,11 @@ func (s *merchantHandlerTestService) PlatformPublicKey(_ context.Context, id int
 	return s.publicKey, s.publicKeyErr
 }
 
+func (s *merchantHandlerTestService) EnableProtocol(_ context.Context, id int64, protocol merchant.Protocol, peerPublicKey string) (usecase.EnableProtocolResult, error) {
+	s.enableID, s.enableProtocol, s.enablePeer = id, protocol, peerPublicKey
+	return s.enableResult, s.enableErr
+}
+
 // merchantTestEngine 允许额外挂中间件，用于注入已认证身份与 request_id。
 func merchantTestEngine(service MerchantManager, middlewares ...gin.HandlerFunc) *gin.Engine {
 	gin.SetMode(gin.TestMode)
@@ -75,6 +85,7 @@ func merchantTestEngine(service MerchantManager, middlewares ...gin.HandlerFunc)
 	engine.POST("/api/merchant/update/:id", handlers.UpdateAPI)
 	engine.POST("/api/merchant/key/rotate/:id", handlers.RotateKeyAPI)
 	engine.GET("/api/merchant/key/public/:id", handlers.PublicKeyAPI)
+	engine.POST("/api/merchant/protocol/:id", handlers.EnableProtocolAPI)
 	return engine
 }
 
@@ -561,5 +572,135 @@ func TestMerchantKeyResponsesDisableCaching(t *testing.T) {
 				t.Fatalf("%s 响应必须带 Cache-Control: no-store，实际 %q", testCase.name, got)
 			}
 		})
+	}
+}
+
+// TestEnableMerchantProtocolHandler 覆盖「不换 pid 追加开通协议」的传输层契约：
+// protocol 与 peerPublicKey 必须原样进用例层，V1 回明文、V2 回平台公钥，且禁止缓存。
+func TestEnableMerchantProtocolHandler(t *testing.T) {
+	service := &merchantHandlerTestService{
+		enableResult: usecase.EnableProtocolResult{
+			MerchantNo: "M7K3QPX9Z2AB4C",
+			Protocol:   merchant.ProtocolEPayV2,
+			PublicKey:  "-----BEGIN PUBLIC KEY-----\nAAA\n-----END PUBLIC KEY-----\n",
+			Hint:       "0123456789abcdef",
+		},
+	}
+	engine := merchantTestEngine(service)
+
+	envelope, data, recorder := doMerchantRequestRecorded(t, engine, http.MethodPost, "/api/merchant/protocol/7",
+		`{"protocol":2,"peerPublicKey":"-----BEGIN PUBLIC KEY-----\nBBB\n-----END PUBLIC KEY-----\n"}`)
+	if envelope.Code != 200 {
+		t.Fatalf("追加开通 V2 应成功，实际 code=%d msg=%q", envelope.Code, envelope.Msg)
+	}
+	if service.enableID != 7 || service.enableProtocol != merchant.ProtocolEPayV2 {
+		t.Fatalf("入参透传不正确: id=%d protocol=%v", service.enableID, service.enableProtocol)
+	}
+	if !strings.Contains(service.enablePeer, "BEGIN PUBLIC KEY") {
+		t.Fatalf("商户公钥未透传: %q", service.enablePeer)
+	}
+	if data["publicKey"] == nil || data["merchantNo"] != "M7K3QPX9Z2AB4C" {
+		t.Fatalf("V2 开通响应应含平台公钥与商户号: %v", data)
+	}
+	if _, exists := data["secret"]; exists {
+		t.Fatal("V2 没有共享密钥，响应不应含 secret")
+	}
+	if got := recorder.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("追加开通响应必须带 Cache-Control: no-store，实际 %q", got)
+	}
+
+	// V1 分支：回新共享密钥明文，不回平台公钥。
+	const secret = "abcdefghjkmnpqrstuvwxyz23456789"
+	service.enableResult = usecase.EnableProtocolResult{
+		MerchantNo: "M7K3QPX9Z2AB4C",
+		Protocol:   merchant.ProtocolEPayV1,
+		Secret:     secret,
+		Hint:       "6789",
+	}
+	envelope, data = doMerchantRequest(t, engine, http.MethodPost, "/api/merchant/protocol/7", `{"protocol":1}`)
+	if envelope.Code != 200 {
+		t.Fatalf("追加开通 V1 应成功，实际 code=%d", envelope.Code)
+	}
+	if data["secret"] != secret || data["hint"] != "6789" {
+		t.Fatalf("V1 开通响应应含新明文与 hint: %v", data)
+	}
+	if _, exists := data["publicKey"]; exists {
+		t.Fatal("V1 分支不应返回平台公钥")
+	}
+}
+
+// TestEnableMerchantProtocolHandlerRejectsBadProtocol 防止非法协议落进用例层。
+func TestEnableMerchantProtocolHandlerRejectsBadProtocol(t *testing.T) {
+	service := &merchantHandlerTestService{}
+	engine := merchantTestEngine(service)
+
+	for _, body := range []string{`{"protocol":0}`, `{"protocol":3}`, `{"protocol":"abc"}`} {
+		envelope, _ := doMerchantRequest(t, engine, http.MethodPost, "/api/merchant/protocol/7", body)
+		if envelope.Code != 400 {
+			t.Fatalf("非法协议 %s 应返回 400，实际 code=%d", body, envelope.Code)
+		}
+	}
+	if service.enableID != 0 {
+		t.Fatal("参数无效时不应调用用例")
+	}
+}
+
+// TestEnableMerchantProtocolAuditLog 钉住开通审计行：可追溯到商户/协议/操作者，
+// 但绝不包含明文密钥。
+func TestEnableMerchantProtocolAuditLog(t *testing.T) {
+	const secret = "abcdefghjkmnpqrstuvwxyz23456789"
+	service := &merchantHandlerTestService{
+		enableResult: usecase.EnableProtocolResult{
+			MerchantNo: "M7K3QPX9Z2AB4C",
+			Protocol:   merchant.ProtocolEPayV1,
+			Secret:     secret,
+			Hint:       "6789",
+		},
+	}
+	engine := merchantTestEngine(service, merchantTestIdentityMiddleware("admin"), merchantTestRequestIDMiddleware("req-0001"))
+	buffer := captureMerchantAuditLog(t)
+
+	if envelope, _ := doMerchantRequest(t, engine, http.MethodPost, "/api/merchant/protocol/7", `{"protocol":1}`); envelope.Code != 200 {
+		t.Fatalf("开通应成功，实际 code=%d", envelope.Code)
+	}
+	want := "event=merchant.key.enable merchant_id=7 merchant_no=M7K3QPX9Z2AB4C protocol=1 hint=6789 operator=admin request_id=req-0001"
+	got := buffer.String()
+	if !strings.Contains(got, want) {
+		t.Fatalf("开通成功后应留下审计日志:\n got: %s\nwant: %s", got, want)
+	}
+	if strings.Contains(got, secret) {
+		t.Fatalf("开通审计日志泄露明文密钥: %s", got)
+	}
+}
+
+// TestMerchantDisableAuditLog 钉住「停用」留痕：停用会立即阻断该商户新下单，
+// 必须能回答是谁做的；普通改名不写这一行，避免审计被噪声淹没。
+func TestMerchantDisableAuditLog(t *testing.T) {
+	service := &merchantHandlerTestService{
+		updateResult: usecase.MerchantView{
+			ID: 7, MerchantNo: "M7K3QPX9Z2AB4C", Name: "自营站", Enabled: false, CloseMinutes: 30, V1Enabled: true,
+		},
+	}
+	engine := merchantTestEngine(service, merchantTestIdentityMiddleware("admin"))
+	buffer := captureMerchantAuditLog(t)
+
+	body := `{"name":"自营站","enabled":false,"closeMinutes":30,"note":""}`
+	if envelope, _ := doMerchantRequest(t, engine, http.MethodPost, "/api/merchant/update/7", body); envelope.Code != 200 {
+		t.Fatalf("停用应成功，实际 code=%d", envelope.Code)
+	}
+	want := "event=merchant.disable merchant_id=7 merchant_no=M7K3QPX9Z2AB4C close_minutes=30 operator=admin"
+	if got := buffer.String(); !strings.Contains(got, want) {
+		t.Fatalf("停用后应留下审计日志:\n got: %s\nwant: %s", got, want)
+	}
+
+	// 启用不写停用审计：否则每次编辑已停用商户都会刷一行误报。
+	buffer.Reset()
+	service.updateResult.Enabled = true
+	body = `{"name":"自营站","enabled":true,"closeMinutes":30,"note":""}`
+	if envelope, _ := doMerchantRequest(t, engine, http.MethodPost, "/api/merchant/update/7", body); envelope.Code != 200 {
+		t.Fatalf("启用应成功，实际 code=%d", envelope.Code)
+	}
+	if strings.Contains(buffer.String(), "event=merchant.disable") {
+		t.Fatalf("启用不应写停用审计: %s", buffer.String())
 	}
 }

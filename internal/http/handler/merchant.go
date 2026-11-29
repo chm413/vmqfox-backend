@@ -22,6 +22,11 @@ const (
 	auditEventKeyCreate     = "merchant.key.create"
 	auditEventKeyPeerUpdate = "merchant.key.peer_update"
 	auditEventKeyRotate     = "merchant.key.rotate"
+	auditEventKeyEnable     = "merchant.key.enable"
+	// auditEventMerchantDisable 只在「保存后该商户处于停用」时记录。
+	// 停用会立刻阻断该商户的新下单，是管理端最需要能追溯归属的一次点击；
+	// 启用与普通字段修改不记，避免每次改名都刷一行无法区分意图的日志。
+	auditEventMerchantDisable = "merchant.disable"
 
 	// auditUnknown 用于身份取不到时占位：宁可记 unknown，也不要让字段消失，
 	// 否则日志里分不清「没人操作」和「忘了记」。
@@ -35,24 +40,27 @@ type MerchantManager interface {
 	Update(context.Context, int64, usecase.UpdateMerchantInput) (usecase.MerchantView, error)
 	RotateKey(context.Context, int64, merchant.Protocol) (usecase.RotateResult, error)
 	PlatformPublicKey(context.Context, int64) (string, error)
+	EnableProtocol(context.Context, int64, merchant.Protocol, string) (usecase.EnableProtocolResult, error)
 }
 
 // MerchantHandlers 是管理端商户接口集合，全部挂在已有 JWT 鉴权组内。
 type MerchantHandlers struct {
-	ListAPI      gin.HandlerFunc
-	CreateAPI    gin.HandlerFunc
-	UpdateAPI    gin.HandlerFunc
-	RotateKeyAPI gin.HandlerFunc
-	PublicKeyAPI gin.HandlerFunc
+	ListAPI           gin.HandlerFunc
+	CreateAPI         gin.HandlerFunc
+	UpdateAPI         gin.HandlerFunc
+	RotateKeyAPI      gin.HandlerFunc
+	PublicKeyAPI      gin.HandlerFunc
+	EnableProtocolAPI gin.HandlerFunc
 }
 
 func newMerchantHandlers(service MerchantManager) MerchantHandlers {
 	return MerchantHandlers{
-		ListAPI:      listMerchantsHandler(service),
-		CreateAPI:    createMerchantHandler(service),
-		UpdateAPI:    updateMerchantHandler(service),
-		RotateKeyAPI: rotateMerchantKeyHandler(service),
-		PublicKeyAPI: platformPublicKeyHandler(service),
+		ListAPI:           listMerchantsHandler(service),
+		CreateAPI:         createMerchantHandler(service),
+		UpdateAPI:         updateMerchantHandler(service),
+		RotateKeyAPI:      rotateMerchantKeyHandler(service),
+		PublicKeyAPI:      platformPublicKeyHandler(service),
+		EnableProtocolAPI: enableMerchantProtocolHandler(service),
 	}
 }
 
@@ -218,7 +226,74 @@ func updateMerchantHandler(service MerchantManager) gin.HandlerFunc {
 				merchantOperator(c),
 			))
 		}
+		// 停用会立即阻断该商户的新下单，必须能回答「谁在何时停的」。
+		// 启用与字段修改不在这里留痕，否则普通改名也会刷一行，审计价值被稀释。
+		if !view.Enabled {
+			logMerchantKeyAudit(c, merchantDisableAuditLine(view.ID, view.MerchantNo, view.CloseMinutes, merchantOperator(c)))
+		}
 		c.JSON(http.StatusOK, php.NewEnvelope(200, "保存成功", apiMerchantViewData(view)))
+	}
+}
+
+// enableMerchantProtocolHandler 为已有商户追加开通另一个 EPay 协议。
+// 这是「不换 pid 就从 V1 升到 V2」的唯一入口：新建商户会改对账主键。
+func enableMerchantProtocolHandler(service MerchantManager) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if service == nil {
+			writeMerchantUnavailable(c)
+			return
+		}
+		id, err := merchantIDParam(c)
+		if err != nil {
+			c.JSON(http.StatusOK, php.NewEnvelope(400, "商户ID无效", nil))
+			return
+		}
+		params, err := scalarRequestParams(c)
+		if err != nil {
+			c.JSON(http.StatusOK, php.NewEnvelope(400, "协议参数无效", nil))
+			return
+		}
+		protocolValue, err := strconv.Atoi(strings.TrimSpace(params["protocol"]))
+		protocol := merchant.Protocol(protocolValue)
+		if err != nil || !protocol.Valid() {
+			c.JSON(http.StatusOK, php.NewEnvelope(400, "协议版本无效，只支持 1 或 2", nil))
+			return
+		}
+
+		result, err := service.EnableProtocol(c.Request.Context(), id, protocol, params["peerPublicKey"])
+		if err != nil {
+			// 失败也要留痕：反复失败通常意味着接入方公钥选错，或管理员在拿错商户操作。
+			logMerchantKeyAudit(c, merchantKeyAuditErrorLine(auditEventKeyEnable, id, "", err))
+			writeMerchantError(c, err)
+			return
+		}
+		logMerchantKeyAudit(c, merchantKeyAuditLine(
+			auditEventKeyEnable,
+			id,
+			result.MerchantNo,
+			int(result.Protocol),
+			result.Hint,
+			merchantOperator(c),
+		))
+
+		data := gin.H{
+			"merchantNo": result.MerchantNo,
+			"protocol":   int(result.Protocol),
+			"hint":       result.Hint,
+		}
+		// V1 的共享密钥明文只在这里返回一次；V2 返回平台公钥（可反复导出）。
+		if result.Secret != "" {
+			data["secret"] = result.Secret
+		}
+		if result.PublicKey != "" {
+			data["publicKey"] = result.PublicKey
+		}
+		c.Header("Cache-Control", "no-store")
+		message := "协议已开通，请立即把新共享密钥配置到商户端"
+		if protocol == merchant.ProtocolEPayV2 {
+			message = "协议已开通，请把平台公钥交给商户配置（可随时重新导出）"
+		}
+		c.JSON(http.StatusOK, php.NewEnvelope(200, message, data))
 	}
 }
 
@@ -317,6 +392,15 @@ func merchantKeyAuditErrorLine(event string, id int64, no string, err error) str
 	return fmt.Sprintf(
 		"event=%s result=error merchant_id=%d merchant_no=%s reason=%s",
 		event, id, auditValueOr(no), merchantErrorReason(err),
+	)
+}
+
+// merchantDisableAuditLine 记录「商户被停用」。字段与密钥审计行保持同一套键名，
+// 采集侧按 event 分流即可，不需要为一次停用单独建解析规则。
+func merchantDisableAuditLine(id int64, no string, closeMinutes int, operator string) string {
+	return fmt.Sprintf(
+		"event=%s merchant_id=%d merchant_no=%s close_minutes=%d operator=%s",
+		auditEventMerchantDisable, id, auditValueOr(no), closeMinutes, auditValueOr(operator),
 	)
 }
 

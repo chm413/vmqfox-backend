@@ -22,7 +22,7 @@ func (p merchantRouteTestParser) ParseAuthorization(string) (auth.Identity, erro
 	return auth.Identity{}, errors.New("令牌无效")
 }
 
-// TestMerchantRoutesRequireAuth 保证五个管理端商户路由都挂在 JWT 组内：
+// TestMerchantRoutesRequireAuth 保证全部管理端商户路由都挂在 JWT 组内：
 // 未鉴权必须 401，而不是落到处理器的 503/200。
 func TestMerchantRoutesRequireAuth(t *testing.T) {
 	gin.SetMode(gin.TestMode)
@@ -41,6 +41,7 @@ func TestMerchantRoutesRequireAuth(t *testing.T) {
 		{http.MethodPost, "/api/merchant/update/1"},
 		{http.MethodPost, "/api/merchant/key/rotate/1"},
 		{http.MethodGet, "/api/merchant/key/public/1"},
+		{http.MethodPost, "/api/merchant/protocol/1"},
 	}
 	for _, route := range routes {
 		recorder := httptest.NewRecorder()
@@ -69,6 +70,7 @@ func TestMerchantRoutesRegisteredBehindAuth(t *testing.T) {
 	}{
 		{http.MethodGet, "/api/merchant/list"},
 		{http.MethodGet, "/api/merchant/key/public/1"},
+		{http.MethodPost, "/api/merchant/protocol/1"},
 	} {
 		recorder := httptest.NewRecorder()
 		request := httptest.NewRequest(route.method, route.path, nil)

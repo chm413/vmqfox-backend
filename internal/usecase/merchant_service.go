@@ -114,6 +114,19 @@ type RotateResult struct {
 	Hint      string
 }
 
+// EnableProtocolResult 是「追加开通协议」的结果。
+//
+// 与轮换一样，V1 的共享密钥明文只在本次响应里出现一次；V2 的平台公钥可反复导出。
+// 这里刻意不回整份 MerchantView：管理台在成功后重新拉列表即可，
+// 多回一份视图会让「哪些字段是真实最新状态」出现两个来源。
+type EnableProtocolResult struct {
+	MerchantNo string
+	Protocol   merchant.Protocol
+	Secret     string
+	PublicKey  string
+	Hint       string
+}
+
 func NewMerchantService(deps MerchantServiceDeps) (*MerchantService, error) {
 	if deps.Merchants == nil || deps.Keys == nil {
 		return nil, errors.New("商户用例依赖不完整")
@@ -239,14 +252,26 @@ func (s *MerchantService) createMerchantRow(ctx context.Context, name, note stri
 
 // sealNewV1Key 生成并入库当前代 V1 密钥，返回明文供本次响应使用。
 func (s *MerchantService) sealNewV1Key(ctx context.Context, merchantID int64, now time.Time) (string, error) {
+	key, plain, err := s.newV1Key(merchantID, now)
+	if err != nil {
+		return "", err
+	}
+	if err := s.keys.Upsert(ctx, key); err != nil {
+		return "", wrap(CodeDependency, "写入商户密钥失败", err)
+	}
+	return plain, nil
+}
+
+// newV1Key 只负责生成与加密，不落库：创建、追加开通两条路径共用同一份材料构造逻辑。
+func (s *MerchantService) newV1Key(merchantID int64, now time.Time) (merchant.Key, string, error) {
 	plain, err := merchant.NewV1Secret()
 	if err != nil {
-		return "", wrap(CodeDependency, "生成商户密钥失败", err)
+		return merchant.Key{}, "", wrap(CodeDependency, "生成商户密钥失败", err)
 	}
 	// 解密点会按同一规则断言；这里先校验一次，让编码类 bug 在诞生处就暴露，
 	// 而不是等到某次验签失败、日志只写「签名错误」时才发作。
 	if !merchant.IsValidV1Secret(plain) {
-		return "", fail(CodeConfiguration, "生成的商户密钥不符合规范")
+		return merchant.Key{}, "", fail(CodeConfiguration, "生成的商户密钥不符合规范")
 	}
 
 	key := merchant.Key{
@@ -257,20 +282,29 @@ func (s *MerchantService) sealNewV1Key(ctx context.Context, merchantID int64, no
 		CreatedAt:  now,
 	}
 	if err := s.sealKey(&key, []byte(plain)); err != nil {
-		return "", err
+		return merchant.Key{}, "", err
 	}
-	if err := s.keys.Upsert(ctx, key); err != nil {
-		return "", wrap(CodeDependency, "写入商户密钥失败", err)
-	}
-	return plain, nil
+	return key, plain, nil
 }
 
 // sealNewV2Key 生成平台 RSA 密钥对，私钥加密入库，返回平台公钥与指纹。
 // 商户公钥（peerPEM）随行入库：V2 验签必须用每行自己的公钥，不能统一用当前代的。
 func (s *MerchantService) sealNewV2Key(ctx context.Context, merchantID int64, peerPEM string, now time.Time) ([]byte, string, error) {
+	key, publicPEM, hint, err := s.newV2Key(merchantID, peerPEM, now)
+	if err != nil {
+		return nil, "", err
+	}
+	if err := s.keys.Upsert(ctx, key); err != nil {
+		return nil, "", wrap(CodeDependency, "写入商户密钥失败", err)
+	}
+	return publicPEM, hint, nil
+}
+
+// newV2Key 与 newV1Key 同理：生成平台密钥对并加密私钥，落库由调用方决定用哪条路径。
+func (s *MerchantService) newV2Key(merchantID int64, peerPEM string, now time.Time) (merchant.Key, []byte, string, error) {
 	privatePEM, publicPEM, err := merchant.NewRSAKeyPair()
 	if err != nil {
-		return nil, "", wrap(CodeDependency, "生成平台密钥对失败", err)
+		return merchant.Key{}, nil, "", wrap(CodeDependency, "生成平台密钥对失败", err)
 	}
 	hint := merchant.HintPublicKey(publicPEM)
 	key := merchant.Key{
@@ -282,12 +316,9 @@ func (s *MerchantService) sealNewV2Key(ctx context.Context, merchantID int64, pe
 		CreatedAt:     now,
 	}
 	if err := s.sealKey(&key, privatePEM); err != nil {
-		return nil, "", err
+		return merchant.Key{}, nil, "", err
 	}
-	if err := s.keys.Upsert(ctx, key); err != nil {
-		return nil, "", wrap(CodeDependency, "写入商户密钥失败", err)
-	}
-	return publicPEM, hint, nil
+	return key, publicPEM, hint, nil
 }
 
 // updatePeerPublicKey 替换该商户 V2 的商户公钥，**覆盖全部代**。
@@ -496,6 +527,77 @@ func (s *MerchantService) RotateKey(ctx context.Context, id int64, protocol merc
 
 	// 明文只在上面的写入成功之后才随返回值送出：写入失败时它随调用栈一起丢弃，
 	// 绝不出现「管理员拿到一把从未入库的密钥」。
+	return result, nil
+}
+
+// EnableProtocol 为已有商户追加开通一个尚未开通的 EPay 协议。
+//
+// 这是运营侧的常见路径：接入方先用 V1 跑通，后来要上 V2。新建商户会换 pid，
+// 对账主键随之改变，所以「在原商户上追加开通」是唯一不破坏对账的做法。
+// 追加开通不轮换、不降级任何已开通协议：V1/V2 各自独立两代。
+func (s *MerchantService) EnableProtocol(ctx context.Context, id int64, protocol merchant.Protocol, peerPublicKey string) (EnableProtocolResult, error) {
+	if id <= 0 {
+		return EnableProtocolResult{}, fail(CodeInvalidArgument, "商户ID无效")
+	}
+	if !protocol.Valid() {
+		return EnableProtocolResult{}, fail(CodeInvalidArgument, "协议版本无效，只支持 1（EPayV1）或 2（EPayV2）")
+	}
+	if s.secrets == nil {
+		return EnableProtocolResult{}, fail(CodeConfiguration, errNoMasterKeyMessage)
+	}
+	current, err := s.find(ctx, id)
+	if err != nil {
+		return EnableProtocolResult{}, err
+	}
+
+	// 已开通就拒绝，而不是覆盖：这不是幂等接口。若允许覆盖，管理员会以为「开通」了，
+	// 实际却把商户端正在使用的密钥换掉，而且没有任何轮换提示。
+	if _, findErr := s.keys.FindActive(ctx, id, protocol); findErr == nil {
+		return EnableProtocolResult{}, fail(CodeInvalidState,
+			"该商户已开通 "+protocolLabel(protocol)+" 接口；如需更换密钥请使用轮换")
+	} else if !errors.Is(findErr, port.ErrNotFound) {
+		return EnableProtocolResult{}, wrap(CodeDependency, "读取商户密钥状态失败", findErr)
+	}
+
+	now := s.now().UTC()
+	result := EnableProtocolResult{MerchantNo: current.No, Protocol: protocol}
+	var key merchant.Key
+	switch protocol {
+	case merchant.ProtocolEPayV1:
+		generated, plain, genErr := s.newV1Key(id, now)
+		if genErr != nil {
+			return EnableProtocolResult{}, genErr
+		}
+		key = generated
+		result.Secret = plain
+		result.Hint = generated.Hint
+	case merchant.ProtocolEPayV2:
+		// 公钥校验必须在生成/写库之前：V2 的验签侧凭据不可用，开通出来也只是「下单必签名错误」。
+		normalized, normErr := merchant.NormalizeRSAPublicKeyPEM(peerPublicKey)
+		if normErr != nil {
+			return EnableProtocolResult{}, fail(CodeInvalidArgument, "商户公钥无效："+normErr.Error())
+		}
+		generated, publicPEM, hint, genErr := s.newV2Key(id, normalized, now)
+		if genErr != nil {
+			return EnableProtocolResult{}, genErr
+		}
+		key = generated
+		result.PublicKey = string(publicPEM)
+		result.Hint = hint
+	}
+
+	if err := s.keys.OpenProtocol(ctx, id, protocol, key); err != nil {
+		switch {
+		case errors.Is(err, port.ErrConflict):
+			// 并发开通：另一个管理员刚刚写入成功，后到者不能覆盖他交付出去的密钥。
+			return EnableProtocolResult{}, fail(CodeConflict,
+				"该商户已开通 "+protocolLabel(protocol)+" 接口，请刷新后重试")
+		case errors.Is(err, port.ErrNotFound):
+			return EnableProtocolResult{}, fail(CodeNotFound, "商户不存在")
+		default:
+			return EnableProtocolResult{}, wrap(CodeDependency, "开通商户协议失败", err)
+		}
+	}
 	return result, nil
 }
 

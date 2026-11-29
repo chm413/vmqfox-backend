@@ -177,6 +177,9 @@ func NewRouter(deps RouterDeps) *gin.Engine {
 	if h.Merchant.PublicKeyAPI == nil {
 		h.Merchant.PublicKeyAPI = h.APIError
 	}
+	if h.Merchant.EnableProtocolAPI == nil {
+		h.Merchant.EnableProtocolAPI = h.APIError
+	}
 
 	r.GET("/health", h.Health)
 	r.GET("/ready", h.Ready)
@@ -275,6 +278,8 @@ func registerAPI(r *gin.Engine, h handler.Handlers, deps RouterDeps) {
 	management.POST("/merchant/update/:id", h.Merchant.UpdateAPI)
 	management.POST("/merchant/key/rotate/:id", h.Merchant.RotateKeyAPI)
 	management.GET("/merchant/key/public/:id", h.Merchant.PublicKeyAPI)
+	// 追加开通另一个协议：不换 pid，避免接入方对账主键改变。
+	management.POST("/merchant/protocol/:id", h.Merchant.EnableProtocolAPI)
 
 	// 公开支付端点只接受高熵 token；内部 order_id 仅保留在已鉴权管理端路由中。
 	public := api.Group("")

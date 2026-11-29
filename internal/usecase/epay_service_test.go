@@ -92,6 +92,10 @@ func (k epayV1Keys) FindAllForVerify(_ context.Context, merchantID int64, protoc
 
 func (k epayV1Keys) Upsert(context.Context, merchant.Key) error { return nil }
 
+func (k epayV1Keys) OpenProtocol(context.Context, int64, merchant.Protocol, merchant.Key) error {
+	return nil
+}
+
 func (k epayV1Keys) UpdatePeerPublicKey(_ context.Context, merchantID int64, protocol merchant.Protocol, peerPublicKey string) error {
 	slot := epayV1KeySlot(merchantID, protocol)
 	found := false

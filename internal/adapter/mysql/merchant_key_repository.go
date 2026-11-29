@@ -155,6 +155,53 @@ func (r *MerchantKeyRepository) Upsert(ctx context.Context, value merchant.Key) 
 		Create(&row).Error
 }
 
+// OpenProtocol 在一个事务里为商户插入一个此前未开通协议的当前代密钥。
+//
+// 与 Rotate 的区别是「不降级旧代」：追加开通时该协议本来没有当前代，
+// 任何已存在的当前代都说明并发开通已经发生，必须让后到者失败而不是覆盖。
+// 事务开头同样 SELECT 商户行 FOR UPDATE 作为串行化令牌；唯一键冲突再兜一层。
+func (r *MerchantKeyRepository) OpenProtocol(ctx context.Context, merchantID int64, protocol merchant.Protocol, next merchant.Key) error {
+	if !protocol.Valid() {
+		return port.ErrNotFound
+	}
+	return databaseFromContext(ctx, r.db).Transaction(func(tx *gorm.DB) error {
+		var merchantRow MerchantRow
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("id = ?", merchantID).
+			Take(&merchantRow).Error; err != nil {
+			return mapDatabaseError(err)
+		}
+
+		var active int64
+		if err := tx.Model(&MerchantKeyRow{}).
+			Where("merchant_id = ? AND protocol = ? AND generation = ?",
+				merchantID, int8(protocol), merchant.GenerationCurrent).
+			Count(&active).Error; err != nil {
+			return err
+		}
+		if active > 0 {
+			return port.ErrConflict
+		}
+
+		row := merchantKeyToRow(next)
+		// 归属与代由参数决定，不允许调用方传入的 next 覆盖：否则可能写出第三行或错商户的行。
+		row.MerchantID = merchantID
+		row.Protocol = int8(protocol)
+		row.Generation = merchant.GenerationCurrent
+		if row.CreatedAt.IsZero() {
+			row.CreatedAt = time.Now().UTC()
+		}
+		if err := tx.Create(&row).Error; err != nil {
+			// 绕过事务令牌的并发写入（例如手工 SQL）仍会在唯一键上撞车，统一映射成冲突。
+			if duplicateKey(err) {
+				return port.ErrConflict
+			}
+			return err
+		}
+		return nil
+	})
+}
+
 // Rotate 在一个事务里完成三步：删上一代 → 当前代降级为上一代 → 写入新当前代。
 //
 // 事务开头先 SELECT ... FROM merchants WHERE id = ? FOR UPDATE，
