@@ -7,8 +7,8 @@
 | [Docker 一键部署](docker一键部署.md) | 使用 docker-compose 快速上线（推荐） |
 | [裸机二进制部署](裸机二进制部署.md) | 直接下载 Release 产物 + systemd 托管 |
 | [反向代理与 HTTPS](反向代理与HTTPS.md) | nginx 反代、脱敏与转发头配置 |
-| [升级与迁移](升级与迁移.md) | 旧库升级、`-migrate` 步骤、回滚边界 |
+| [升级与迁移](升级与迁移.md) | 启动自动迁移、手动 `-migrate`、旧库升级与回滚边界 |
 | [EPay 商户接入与运营](EPay商户接入与运营.md) | **运营/商户视角**：开商户、一次性密钥、签名与回调、轮换、排障 |
-| [EPay 兼容与多商户设计](EPay兼容与多商户设计.md) | 设计方案与实现状态（V3.6 设计；V3.8 起 VMQ 原生协议已下线，订单只走 EPay） |
+| [EPay 兼容与多商户设计](EPay兼容与多商户设计.md) | 设计方案与实现状态（V3.6 设计；V3.8 起 VMQ 原生协议已下线；V3.10 起启动自动迁移） |
 
 其余对接类文档（API 契约、签名协议、epay 插件、监控端 App、安全清单）请直接访问 [Wiki](https://github.com/hulisang/vmqfox-backend/wiki)。

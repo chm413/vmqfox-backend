@@ -5,6 +5,10 @@
 > 本文保留设计演进历史，文中涉及「原生建单」「精确金额码硬前提」的段落已不再适用，
 > 现行契约以 [EPay商户接入与运营](EPay商户接入与运营.md) 与 `CHANGELOG.md` 为准。
 
+> **V3.10 变更提示（2026-11-30）**：服务启动时会比对 `schema_migrations` 与内嵌迁移序列并自动补齐
+> （`VMQ_AUTO_MIGRATE` 默认 `true`）；新增 004 历史清理索引。本文中「启动时不自动迁移」「必须手动
+> `-migrate`」的表述仅描述当时设计，现行升级流程见 [升级与迁移](升级与迁移.md)。
+
 > 状态：待评审（v3.4，已按 2026-11-13 设计评审结论修订）
 > 目标版本：V3.3
 > 前置事实：本网关当前为**单商户**（`admin_credentials.singleton_guard` 在 DB 层强制唯一），
@@ -294,7 +298,8 @@ ALTER TABLE orders
 没有版本表，也没有 `database/migrations/`。因此本次必须自带迁移能力：
 
 1. 新增 `schema_migrations(version INT PRIMARY KEY, name VARCHAR(128) NOT NULL, applied_at DATETIME(6) NOT NULL)`；
-2. 新增 `vmqfox-api -migrate`（幂等、可重复执行；启动时不自动迁移，与现有「启动不建表」策略一致）；
+2. 新增 `vmqfox-api -migrate`（幂等、可重复执行）；V3.10 起启动时默认自动比对并补齐迁移，
+   `VMQ_AUTO_MIGRATE=false` 可恢复纯手动流程；
 3. 迁移脚本放 `database/migrations/`，按文件名序号执行；
    **注意**：MySQL 的 DDL 会隐式提交，无法把多条 DDL 包进一个事务。
    所以单个迁移文件必须可重入（`CREATE TABLE IF NOT EXISTS` / 先查 `information_schema`），
@@ -928,7 +933,7 @@ docker-compose.yml / env.example / env.production.example / docs/升级与迁移
 | **P2** | `api.php`（仅 `act=order`）+ 管理端商户 CRUD/轮换 | `act=order` 返回字段齐全，已支付订单 `trade_status=TRADE_SUCCESS`；轮换后旧密钥仍可验签，明文只返回一次 |
 | **P3** | V2 签名 + `/api/pay/create`、`query`、`close`（彩虹/ezfp 系） | **前置门禁**：附录 C 的三项联调核对完成 + 一笔真实报文进仓库。`timestamp` 为 now-301s 返回 `code=-1`、now-299s 返回成功；投递时重签后，停机 30 分钟的商户恢复仍能收通知 |
 | **P4** | 多商户隔离审计 + 运营能力 | 跨商户查单/关单返回与「不存在」逐字节相同；订单导出 CSV 含 `price`/`reallyPrice`/`merchant_no`；管理端展示金额冲突率与实收口径 |
-| **P5** | 存量升级演练 | 旧库备份 → `-migrate` → 新版本启动 → 原生 `/api/order/create` 回归通过；索引切换后 `SHOW INDEX` 与查询计划符合预期 |
+| **P5** | 存量升级演练 | 旧库备份 → 启动（V3.10+ 自动迁移）或 `-migrate` → 新版本启动 → EPay V1/V2 回归通过；索引切换后 `SHOW INDEX` 与查询计划符合预期 |
 
 ### 8.1 实现状态（2026-11-17 更新）
 

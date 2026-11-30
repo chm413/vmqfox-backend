@@ -1,11 +1,11 @@
-> 本页为 [项目 Wiki](https://github.com/hulisang/vmqfox-backend/wiki) 的离线副本（同步于 2026-09-01），在线版以 Wiki 为准。
+> 本页为 [项目 Wiki](https://github.com/hulisang/vmqfox-backend/wiki) 的离线副本，在线版以 Wiki 为准。
 
 # Docker Compose 一键部署（推荐）
 
-> 适用版本：V3.0 起（当前 V3.6）。compose 只启动 **两个服务**：`vmqfox-api`（内嵌 React 前端）与 `mysql`，不再有独立前端容器、Nginx 容器与 Redis。
+> 适用版本：V3.0 起（当前 V3.10.0）。compose 只启动 **两个服务**：`vmqfox-api`（内嵌 React 前端）与 `mysql`，不再有独立前端容器、Nginx 容器与 Redis。
 >
-> V3.4 起管理台新增 **商户管理**（EPay 多商户），升级时多一步数据库迁移，见[升级与迁移](升级与迁移.md)。
-> 镜像 tag 规则：`ghcr.io/chm413/vmqfox-backend:go-<版本>`（如 `go-v3.4`）、`go-dev`、`go-<commit>`。
+> V3.4 起管理台新增 **商户管理**（EPay 多商户）；V3.10 起启动自动比对并补齐数据库迁移，升级步骤见[升级与迁移](升级与迁移.md)。
+> 镜像 tag 规则：`ghcr.io/chm413/vmqfox-backend:go-<版本>`（如 `go-V3.10.0`）、`go-dev`、`go-<commit>`。
 
 ## 前置要求
 
@@ -61,10 +61,10 @@ docker compose exec vmqfox-api ./vmqfox-api -init-admin
 ```
 
 > [!NOTE]
-> 服务进程本身启动时不会自动建表，请先完成初始化再对外放流。`database/schema.sql` 仅作为表结构参考或 DBA 特殊场景手工建库用；只想单独建表可运行 `docker compose exec vmqfox-api ./vmqfox-api -init-db`。
+> V3.10+ 起，已有表的数据库无需再手动补迁移：服务启动会比对 `schema_migrations` 并自动补齐（`VMQ_AUTO_MIGRATE=true`，默认）。空库仍需先用 `-init-admin`/`-init-db` 建表，该命令会把版本记录到最新（当前 004）。
+> `database/schema.sql` 仅作为表结构参考或 DBA 特殊场景手工建库用；只想单独建表可运行 `docker compose exec vmqfox-api ./vmqfox-api -init-db`。
 >
-> 初始化/建表完成后补一次迁移（幂等），让 `schema_migrations` 记录 001/002/003：
-> V3.10+ 服务启动会自动比对并补齐迁移；若沿用「先迁移、后启动」流程，可执行
+> 若沿用「先迁移、后启动」流程，可执行
 > `docker compose run --rm --no-deps vmqfox-api /usr/local/bin/vmqfox-api -migrate`，或设 `VMQ_AUTO_MIGRATE=false` 强制显式迁移。
 
 ### 4. 访问
@@ -75,7 +75,7 @@ docker compose exec vmqfox-api ./vmqfox-api -init-admin
 
 ## 升级已有 Go-only 订单库
 
-从引入 `publicToken` 之前的版本升级时，**必须先执行迁移再对外放流**，详见[升级与迁移](升级与迁移.md)。
+从引入 `publicToken` 之前的版本升级时，V3.10+ 默认会在启动时自动迁移；但涉及公开令牌回填的历史升级仍需在对外放流前执行 `-migrate-public-tokens`，详见[升级与迁移](升级与迁移.md)。
 
 ## 常用运维命令
 

@@ -1,6 +1,6 @@
 # EPay 商户接入与运营
 
-> 适用版本：V3.6 起（EPay V2 自 V3.6 开放）；**V3.8 起 VMQ 原生下单协议已下线，平台只提供 EPay 接口**。
+> 适用版本：V3.6 起（EPay V2 自 V3.6 开放）；**V3.8 起 VMQ 原生下单协议已下线，平台只提供 EPay 接口**；V3.10 起数据库迁移由服务启动自动完成。
 > 本文面向**运营者**（开商户、轮换密钥）与**接入方**（对接下单与回调），内容与代码保持一致：
 > 协议实现见 `internal/domain/epay/`，管理端接口见 `internal/http/handler/merchant.go`，签名规则见 `internal/domain/epay/sign_v1.go`。
 
