@@ -323,6 +323,8 @@ func epayV1Input(outTradeNo, money string) EPayCreateInput {
 // 实付金额仍通过 price_locks 推进（1250 起，只增不减）。
 func TestEPayCreateUsesGenericCodeAndAdjustsAmount(t *testing.T) {
 	service, env := epayV1TestService(t, nil)
+	// 历史按金额码仍留在库里：选码不得再查它，只能查通用码（0 分）。
+	env.qrcodes.exact[1250] = "https://qr.test/exact-1250"
 
 	result, err := service.Create(context.Background(), epayV1Input("ORDER-1", "12.50"))
 	if err != nil {
@@ -335,11 +337,14 @@ func TestEPayCreateUsesGenericCodeAndAdjustsAmount(t *testing.T) {
 	if created.ReallyPriceCents != 1250 {
 		t.Fatalf("应按原价 1250 占锁，实际 %d", created.ReallyPriceCents)
 	}
+	if len(env.qrcodes.queried) != 1 || env.qrcodes.queried[0] != qrcode.AnyAmountCents {
+		t.Fatalf("选码只应查询通用码（0 分），实际查询 %v", env.qrcodes.queried)
+	}
 	if !created.IsAuto || created.PayURL != "https://qr.test/alipay" {
 		t.Fatalf("应使用系统设置里的通用码并标记 isAuto，实际 payURL=%q isAuto=%v", created.PayURL, created.IsAuto)
 	}
 	if result.Qrcode != "https://qr.test/alipay" {
-		t.Fatalf("响应 qrcode 应是收款码内容，实际 %q", result.Qrcode)
+		t.Fatalf("响应 qrcode 应是通用收款码，实际 %q", result.Qrcode)
 	}
 	if result.PayURL != "https://pay.example.test/#/payment/"+created.PublicToken {
 		t.Fatalf("响应 payurl 应是收银台链接，实际 %q", result.PayURL)
