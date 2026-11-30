@@ -36,10 +36,10 @@ type stubEPayManager struct {
 
 	// protocol 非零时作为 Authenticate 的返回值，用于覆盖 V2 的报文契约。
 	// 零值保持 V1，既有用例不需要改。
-	protocol     merchant.Protocol
-	signFields   map[string]string
-	signCalls    int
-	signErr      error
+	protocol      merchant.Protocol
+	signFields    map[string]string
+	signCalls     int
+	signErr       error
 	signTimestamp string
 	signValue     string
 }

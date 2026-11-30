@@ -47,6 +47,19 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      # 格式门禁：格式化差异会让后续所有 diff 变成噪声，必须在合并前拦住。
+      # 放在 vet 之前：它最快失败，且失败时不需要看编译错误。
+      - name: gofmt
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "::error::以下文件未通过 gofmt，请运行 gofmt -w："
+            printf '%s\n' "$unformatted" | while IFS= read -r file; do
+              echo "::error file=$file::需要 gofmt"
+            done
+            exit 1
+          fi
+
       # vet 先跑：编译与静态问题应该单独呈现，不必等全套用例跑完才暴露。
       - name: go vet
         run: go vet ./...

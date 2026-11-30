@@ -73,8 +73,8 @@ type Handlers struct {
 	QRCodes        QRCodeHandlers
 	Merchant       MerchantHandlers
 	// EPayV1 为 nil 时路由层不注册 /submit.php、/mapi.php、/api.php。
-	EPayV1         *EPayV1Handler
-	APIError       gin.HandlerFunc
+	EPayV1   *EPayV1Handler
+	APIError gin.HandlerFunc
 }
 
 func New(deps Dependencies) Handlers {

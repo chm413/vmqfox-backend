@@ -56,5 +56,10 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      # 纯函数单测（商户交接文本、字段校验等）。先跑测试再构建：
+      # 测试失败时不必等完整打包，失败原因也更聚焦。
+      - name: Unit tests
+        run: pnpm test
+
       - name: Type check and build
         run: pnpm build

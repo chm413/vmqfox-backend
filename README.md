@@ -306,8 +306,8 @@ printf '%s' 't=1773500000000' | openssl dgst -sha256 -hmac 'testkey123456' -hex
 修改代码后建议按以下顺序自检；本仓库没有额外的集成脚本，质量门禁与发布工作流保持一致：
 
 ```bash
-# 前端类型检查与构建（同时刷新嵌入资源）
-cd web && pnpm build && cd ..
+# 前端单测 + 类型检查与构建（同时刷新嵌入资源）
+cd web && pnpm test && pnpm build && cd ..
 
 # 后端静态检查与测试
 go vet ./...

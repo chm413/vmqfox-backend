@@ -19,18 +19,18 @@ func TestResolvePayURLPriority(t *testing.T) {
 	genericAlipay := qrcode.QRCode{PayURL: "https://qr.alipay.com/generic", PriceCents: qrcode.AnyAmountCents, Type: payment.Alipay}
 
 	cases := []struct {
-		name        string
-		codes       map[payment.Type]map[int64]qrcode.QRCode
-		settings    map[string]string
-		typ         payment.Type
-		wantURL     string
-		wantAuto    bool
-		wantCode    ErrorCode
+		name     string
+		codes    map[payment.Type]map[int64]qrcode.QRCode
+		settings map[string]string
+		typ      payment.Type
+		wantURL  string
+		wantAuto bool
+		wantCode ErrorCode
 	}{
 		{
-			name:    "只有精确金额码时不再使用",
-			codes:   map[payment.Type]map[int64]qrcode.QRCode{payment.Alipay: {amount: fixedAlipay}},
-			typ:     payment.Alipay,
+			name:     "只有精确金额码时不再使用",
+			codes:    map[payment.Type]map[int64]qrcode.QRCode{payment.Alipay: {amount: fixedAlipay}},
+			typ:      payment.Alipay,
 			wantCode: CodeConfiguration,
 		},
 		{

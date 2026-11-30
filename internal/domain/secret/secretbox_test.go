@@ -95,10 +95,10 @@ func TestOpenWithWrongAAD(t *testing.T) {
 	}
 
 	cases := map[string][]byte{
-		"换商户":   AAD(testMerchantID+1, testProtocol, testPurpose),
-		"换协议":   AAD(testMerchantID, 2, testPurpose),
-		"换用途":   AAD(testMerchantID, testProtocol, "epay.v2.private"),
-		"空 AAD": nil,
+		"换商户":    AAD(testMerchantID+1, testProtocol, testPurpose),
+		"换协议":    AAD(testMerchantID, 2, testPurpose),
+		"换用途":    AAD(testMerchantID, testProtocol, "epay.v2.private"),
+		"空 AAD":  nil,
 		"截断 AAD": testAAD()[1:],
 	}
 
