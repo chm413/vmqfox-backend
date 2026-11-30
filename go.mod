@@ -1,9 +1,8 @@
 module github.com/hulisang/vmqfox-backend
 
-// 1.26.11 是多个标准库漏洞的最低修复版本，其中 net/http 的
-// GO-2026-6859（MaxBytesReader 头部竞态导致 HTTP/1 服务端崩溃）要求最高。
-// 降级前先跑 govulncheck，否则会把已修的可达漏洞重新引回来。
-go 1.26.11
+// go 1.27.4 是当前最新稳定补丁版，包含 net/http、crypto/x509 等
+// 标准库的安全修复。降级前先跑 govulncheck，否则会把已修的可达漏洞重新引回来。
+go 1.27.4
 
 require (
 	github.com/gin-gonic/gin v1.12.0
