@@ -1,24 +1,47 @@
 package app
 
-// 启动前的 schema 自检。
+// 启动前的 schema 准备。
 //
-// 为什么需要它：服务启动本身不做任何建表/迁移，只有 `-init-db`/`-init-admin`/`-migrate`
-// 子命令会动结构。于是「升级了新二进制但忘了跑迁移」在旧版本上的表现是——
-// 进程正常起来、/health 200、/ready 也 200（它只 Ping 数据库），
-// 只有生命周期任务每 10 秒刷一次 `Table 'xxx' doesn't exist`。
-// 运维看到的是「服务没挂但一直报错」，而编排系统完全无感。
+// V3.10 起不再只是「缺表就拒绝」：启动时先比对 schema_migrations 与二进制内嵌迁移序列，
+// writer 模式下按需自动补齐；数据库版本高于程序、迁移记录有缺口、shadow 只读实例
+// 或显式关闭自动迁移时，一律拒绝启动并返回可执行的修复指令。
 //
-// 这里不做自动迁移：启动期隐式 DDL 在多副本滚动更新时会互相打架，
-// 且迁移失败会让服务起不来却缺少可读的原因。行业惯例也是显式 migrate 或用 init container。
-// 我们要做的是把「忘了迁移」从运行时噪音变成启动期的一声明确拒绝。
+// 自动迁移仍然只在启动阶段、拿到 MySQL advisory lock 后执行，避免多副本滚动发布时并发 DDL；
+// 空库不会被隐式初始化，必须先用 -init-db 建表。
 
 import (
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 
+	"github.com/hulisang/vmqfox-backend/internal/adapter/mysql"
+	"github.com/hulisang/vmqfox-backend/internal/config"
 	"gorm.io/gorm"
 )
+
+// PrepareSchema 是服务启动前的数据库准备入口：
+// 先比对 schema 版本并按需自动迁移，再确认关键表存在。
+//
+// 自动迁移只在 writer 模式且 VMQ_AUTO_MIGRATE=true 时执行；
+// shadow 只读实例会拒绝写库，避免滚动发布时两边同时 DDL。
+func PrepareSchema(db *gorm.DB, cfg config.Config, logger *log.Logger) error {
+	result, err := mysql.PrepareSchema(db, mysql.PrepareOptions{
+		AutoMigrate: cfg.Runtime.AutoMigrate,
+		AllowWrite:  cfg.Runtime.CanWrite(),
+	})
+	if err != nil {
+		return err
+	}
+	if logger != nil {
+		if result.Applied > 0 {
+			logger.Printf("数据库自动迁移完成：schema %d → %d，本次应用 %d 条迁移", result.From, result.To, result.Applied)
+		} else {
+			logger.Printf("数据库 schema 已是最新（版本 %d）", result.To)
+		}
+	}
+	return EnsureSchema(db)
+}
 
 // requiredSchemaTables 是服务能正常工作的最小表集合。
 //

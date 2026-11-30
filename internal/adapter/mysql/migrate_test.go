@@ -13,6 +13,11 @@ import (
 // 这里用 legacyOrdersDDL 当「已存在的旧订单表」替身（列与本次加列无关，只关心表在）。
 func resetMigrationState(t *testing.T, db *gorm.DB) {
 	t.Helper()
+	// 先补齐基础表（payment_events / notification_outbox 等），否则 004 的历史索引迁移
+	// 会因目标表不存在而失败；随后再回退到「老 orders + 无商户/版本表」的升级前状态。
+	if err := InitSchema(db); err != nil {
+		t.Fatalf("初始化基础 schema 失败: %v", err)
+	}
 	for _, table := range []string{"merchant_keys", "merchants", schemaMigrationsTable, "orders"} {
 		if err := db.Exec("DROP TABLE IF EXISTS " + table).Error; err != nil {
 			t.Fatalf("清理表 %s 失败: %v", table, err)

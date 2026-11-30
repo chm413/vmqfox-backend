@@ -18,6 +18,7 @@
 * **高可靠金额占锁（Price Lock）**：同一时间同类额度分配独立锁，并在 Pending 订单物理删除、超时关闭、或支付成功时自动级联释放，避免金额占死与重复占款。
 * **运行参数后台热更新（V3.9）**：限流额度、Outbox 投递节奏、生命周期扫描、监控签名窗口/匹配偏差、历史保留时长均可在管理台「设置 → 运行参数」调整，保存后最长 10 秒生效（限流立即生效），无需重启；密钥、数据库、可信网段等安全边界仍留在环境变量。
 * **事务型消息通知（Outbox Pattern）**：保障订单支付与异步通知投递的强一致性。采用后台定时 Worker 驱动重试机制（指数退避），且首选新版 POST 规范化请求发送，支持历史 GET（Query 传参）形式的回退投递。
+* **启动期 schema 版本比对与自动迁移（V3.10）**：启动时比对 `schema_migrations` 与二进制内嵌迁移序列；落后则自动补齐（`VMQ_AUTO_MIGRATE`，writer 模式），数据库版本高于程序、迁移记录缺口、shadow 只读实例等异常一律拒绝启动并给出修复指令；多实例用 MySQL `GET_LOCK` 串行化，避免并发 DDL。
 * **双模式健康检查**：支持 `/health` 与 `/ready` 接口，分别反馈进程活跃度及后端数据库连接的健康情况，适合各种容器编排和反向代理监控。
 
 ---
@@ -39,6 +40,7 @@
 | `VMQ_SERVER_PORT` | `8080` | API 服务监听端口 |
 | `VMQ_SERVER_MODE` | `release` | Gin 框架运行模式 (`debug` / `release`) |
 | `VMQ_RUNTIME_MODE` | `writer` | 运行模式。`writer` 模式下会随服务启动后台定时轮询任务（过期处理、Outbox 推送） |
+| `VMQ_AUTO_MIGRATE` | `true` | 启动时比对数据库 schema 版本并自动补齐迁移。`shadow` 只读实例即使开启也不会写库；设为 `false` 时版本落后会拒绝启动并提示执行 `-migrate` |
 | `VMQ_FRONTEND_URL` | *必填* | 买家可访问的最终公网 Origin，用于生成收银台链接。启动时会校验必须是 `http(s)` 绝对地址（缺失或格式错误直接启动失败），结尾不带 `/` |
 | `VMQ_TOKEN_SECRET` | *必填* | 至少 32 位的 JWT 签名密钥（离线生成随机值） |
 | `VMQ_TOKEN_ISSUER` | `vmqfox` | JWT Token 签发者名 |
@@ -113,16 +115,15 @@ go build -o vmqfox-api ./cmd/vmqfox-api
 ./vmqfox-api -init-admin
 ```
 
-只想单独建表、暂不创建管理员时运行 `./vmqfox-api -init-db`。注意服务进程本身启动时不会自动建表，请先完成初始化再启动（详见下文第 4 节）。
+只想单独建表、暂不创建管理员时运行 `./vmqfox-api -init-db`。空库仍不会被服务进程自动建表，请先完成初始化；已有表的旧库升级时，服务启动会自动比对并补齐迁移（详见「升级与迁移」）。
 
-建表后（或从旧版本升级时）执行一次幂等迁移，把 `schema_migrations` 里的 001/002/003 补齐：
+全新安装完成 `-init-admin` / `-init-db` 时已把 `schema_migrations` 记录到最新（当前 004）。旧库升级可直接启动让 V3.10+ 自动迁移，也可显式执行：
 
 ```bash
-./vmqfox-api -migrate     # 重复执行会输出「无待应用迁移」
+./vmqfox-api -migrate     # 幂等；已是最新会输出「无待应用迁移」
 ```
 
-> `-init-admin` 的内部建表不经过迁移器，全新安装走完 `-init-admin` 后同样建议补一次 `-migrate`，
-> 否则 `schema_migrations` 为空，后续排障时无法判断库结构处在哪个版本。
+> 设 `VMQ_AUTO_MIGRATE=false` 可关闭启动自动迁移，版本落后时服务会拒绝启动并提示执行 `-migrate`。
 
 ### 3. 公开订单令牌迁移（升级已有 Go-only 订单库时必做）
 

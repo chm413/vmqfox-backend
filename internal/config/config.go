@@ -111,6 +111,9 @@ type TokenConfig struct {
 
 type RuntimeConfig struct {
 	Mode RuntimeMode
+	// AutoMigrate 控制启动时是否自动应用待执行的数据库迁移。
+	// 默认开启；只读 shadow 实例即使开启也不会写库（由启动流程拒绝）。
+	AutoMigrate bool
 }
 
 type JobConfig struct {
@@ -200,6 +203,10 @@ func Load() (Config, error) {
 	mode := RuntimeMode(strings.ToLower(first([]string{"VMQ_RUNTIME_MODE", "VMQ_WRITE_MODE", "WRITE_MODE"}, string(RuntimeWriter))))
 	if mode != RuntimeShadow && mode != RuntimeWriter {
 		return Config{}, fmt.Errorf("VMQ_RUNTIME_MODE 只允许 %q 或 %q", RuntimeShadow, RuntimeWriter)
+	}
+	autoMigrate, err := boolean("VMQ_AUTO_MIGRATE", true)
+	if err != nil {
+		return Config{}, errors.New("VMQ_AUTO_MIGRATE 只接受 true/false")
 	}
 
 	tokenSecret, ok := lookup("VMQ_TOKEN_SECRET", "TOKEN_SECRET")
@@ -371,7 +378,7 @@ func Load() (Config, error) {
 			Issuer: strings.TrimSpace(tokenIssuer),
 			TTL:    tokenTTL,
 		},
-		Runtime: RuntimeConfig{Mode: mode},
+		Runtime: RuntimeConfig{Mode: mode, AutoMigrate: autoMigrate},
 		Jobs: JobConfig{
 			NotificationPollInterval:   notificationPollInterval,
 			NotificationAttemptTimeout: notificationAttemptTimeout,

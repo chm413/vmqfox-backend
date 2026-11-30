@@ -64,7 +64,8 @@ docker compose exec vmqfox-api ./vmqfox-api -init-admin
 > 服务进程本身启动时不会自动建表，请先完成初始化再对外放流。`database/schema.sql` 仅作为表结构参考或 DBA 特殊场景手工建库用；只想单独建表可运行 `docker compose exec vmqfox-api ./vmqfox-api -init-db`。
 >
 > 初始化/建表完成后补一次迁移（幂等），让 `schema_migrations` 记录 001/002/003：
-> `docker compose run --rm --no-deps vmqfox-api /usr/local/bin/vmqfox-api -migrate`。
+> V3.10+ 服务启动会自动比对并补齐迁移；若沿用「先迁移、后启动」流程，可执行
+> `docker compose run --rm --no-deps vmqfox-api /usr/local/bin/vmqfox-api -migrate`，或设 `VMQ_AUTO_MIGRATE=false` 强制显式迁移。
 
 ### 4. 访问
 

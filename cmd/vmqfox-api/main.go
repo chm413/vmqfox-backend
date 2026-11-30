@@ -134,9 +134,9 @@ func main() {
 		os.Exit(1)
 	}
 
-	// 启动前自检：缺表说明迁移没跑。宁可拒绝启动并给出指令，
-	// 也不要把「每 10 秒一条 Table doesn't exist」留给运行时的日志。
-	if err := app.EnsureSchema(db); err != nil {
+	// 启动前准备：比对 schema 版本并在 writer 模式下自动补齐迁移，然后确认关键表。
+	// 自动迁移失败会让服务起不来，但错误里带明确指令（-migrate / -init-db / 升级程序）。
+	if err := app.PrepareSchema(db, cfg, logger); err != nil {
 		logger.Printf("启动自检失败: %v", err)
 		_ = closeDatabase(db)
 		os.Exit(1)
@@ -246,7 +246,13 @@ func runInitDB() error {
 	if err := mysql.InitSchema(db); err != nil {
 		return fmt.Errorf("初始化数据库表结构失败: %w", err)
 	}
-	fmt.Println("✅ 数据库表结构初始化成功！")
+	// 新装库的 schema.sql 已是最新结构，这里补记迁移版本，
+	// 让后续启动的自动迁移能准确判断「是否需要升级」。
+	result, err := mysql.PrepareSchema(db, mysql.PrepareOptions{AutoMigrate: true, AllowWrite: true})
+	if err != nil {
+		return fmt.Errorf("记录初始迁移版本失败: %w", err)
+	}
+	fmt.Printf("✅ 数据库表结构初始化成功（schema 版本 %d）！\n", result.To)
 	return nil
 }
 
@@ -272,16 +278,16 @@ func runMigrate() error {
 	defer func() { _ = closeDatabase(db) }()
 
 	fmt.Println("🚚 正在执行数据库迁移...")
-	applied, err := mysql.Migrate(db)
+	result, err := mysql.PrepareSchema(db, mysql.PrepareOptions{AutoMigrate: true, AllowWrite: true})
 	if err != nil {
 		return err
 	}
-	if applied == 0 {
+	if result.Applied == 0 {
 		// 明确说明「命令生效了，只是没有待应用的脚本」，避免运维误以为命令没跑起来。
-		fmt.Println("✅ 无待应用迁移（schema_migrations 已是最新）。")
+		fmt.Printf("✅ 无待应用迁移（schema 版本 %d 已是最新）。\n", result.To)
 		return nil
 	}
-	fmt.Printf("✅ 数据库迁移完成，本次应用 %d 条迁移。\n", applied)
+	fmt.Printf("✅ 数据库迁移完成：schema %d → %d，本次应用 %d 条迁移。\n", result.From, result.To, result.Applied)
 	return nil
 }
 
@@ -367,6 +373,9 @@ func runAdminInit(ctx context.Context, opts AdminInitOptions) error {
 		}
 		if err := mysql.InitSchema(db); err != nil {
 			return fmt.Errorf("自动初始化数据库表结构失败: %w", err)
+		}
+		if _, err := mysql.PrepareSchema(db, mysql.PrepareOptions{AutoMigrate: true, AllowWrite: true}); err != nil {
+			return fmt.Errorf("初始化迁移版本失败: %w", err)
 		}
 		if isTTY {
 			fmt.Println("✅ 数据库基础表结构创建成功！")

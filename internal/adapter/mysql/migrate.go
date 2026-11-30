@@ -108,7 +108,7 @@ func migrationSteps() ([]migrationStep, error) {
 	if err != nil {
 		return nil, fmt.Errorf("加载迁移脚本失败: %w", err)
 	}
-	goMigrations := orderMigrations()
+	goMigrations := append(orderMigrations(), retentionMigrations()...)
 
 	steps := make([]migrationStep, 0, len(sqlMigrations)+len(goMigrations))
 	seen := make(map[int]string, len(sqlMigrations)+len(goMigrations))

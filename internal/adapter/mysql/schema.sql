@@ -82,7 +82,8 @@ CREATE TABLE IF NOT EXISTS payment_events (
   price_cent BIGINT NOT NULL,
   event_time VARCHAR(64) NOT NULL,
   created_at DATETIME(6) NOT NULL,
-  PRIMARY KEY (event_key)
+  PRIMARY KEY (event_key),
+  KEY idx_payment_events_created_at (created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS notification_outbox (
@@ -101,7 +102,8 @@ CREATE TABLE IF NOT EXISTS notification_outbox (
   delivered_at DATETIME(6) NULL,
   PRIMARY KEY (id),
   UNIQUE KEY uq_outbox_event_topic (event_key, topic),
-  KEY idx_outbox_claim (status, next_attempt_at, locked_until, created_at, id)
+  KEY idx_outbox_claim (status, next_attempt_at, locked_until, created_at, id),
+  KEY idx_outbox_delivered_at (delivered_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- 商户主体：内部 id 不对外，对外只暴露 merchant_no；订单有效期按商户独立配置。

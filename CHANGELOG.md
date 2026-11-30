@@ -2,6 +2,43 @@
 
 本文件从 V3.7 开始维护。更早版本的变更以 Git 标签（`V3.6` 及以前）和 GitHub Release 说明为准。
 
+## V3.10.0 · 2026-11-30
+
+> 主题：**启动期数据库版本比对与自动迁移。**
+
+### 启动自动迁移
+
+- 启动时读取 `schema_migrations` 已应用版本，与二进制内嵌迁移序列（当前 004）比对：
+  - 落后 → `writer` 模式且 `VMQ_AUTO_MIGRATE=true`（默认）时按序自动补齐；
+  - 数据库版本高于程序 → 拒绝启动，避免旧二进制写新库；
+  - 迁移记录存在缺口（如 001、003 缺 002）→ 拒绝启动，要求人工核对；
+  - `shadow` 只读模式 → 即使开启自动迁移也不写库，落后时明确拒绝；
+  - 空库（无 orders/settings/merchants）→ 仍要求先 `-init-db`，不在启动期隐式建库。
+- 多实例同时启动用 MySQL `GET_LOCK('vmqfox:schema_migrate')` 串行化；拿到锁后重新比对，避免并发 DDL。
+- 新增 `VMQ_AUTO_MIGRATE`（默认 `true`）。设为 `false` 时恢复「先 `-migrate` 再启动」的显式运维流程，落后会拒绝启动并给出命令。
+- `-init-db` / `-init-admin` 建表后会把 `schema_migrations` 记录到最新，避免全新库的版本表为空；`-migrate` 与启动流程共用同一套比对逻辑，空库会提示先 `-init-db`。
+
+### 数据库迁移 004
+
+- 新增 `004_retention_indexes`：`payment_events(created_at)` 与 `notification_outbox(delivered_at)` 索引，
+  避免历史保留清理任务随数据量增长退化为全表扫描；两份 `schema.sql` 同步。
+- 迁移仍保持幂等：004 先探测索引是否存在，再执行 `ALTER TABLE`。
+
+### 测试与 CI
+
+- 新增纯函数版本比对用例（空库/落后/最新/库更新/记录缺口）。
+- MySQL 集成用例覆盖：老库自动补齐 001-004、重复启动零操作、自动迁移关闭、shadow 拒写、
+  数据库版本高于程序、版本记录缺口、nil 连接。
+- MySQL CI 新增真实 CLI 门禁：`-init-db` 后 `schema_migrations` 必须为 4 条，随后 `-migrate`
+  必须输出「无待应用迁移」。
+
+### 实机验证
+
+- Debian 12 + MariaDB 10.11 实机：老库 v3 启动自动应用 004（日志 `schema 3 → 4`），
+  索引创建成功；重启输出「已是最新（版本 4）」。
+- 失败路径均按预期拒绝启动：`VMQ_AUTO_MIGRATE=false`、shadow、数据库版本 999、版本记录缺口。
+- 升级后全链路回归 **28/28 断言通过**（V1/V2 下单、回调验签、收银台、监控核销、运行参数热更新、商户停用）。
+
 ## V3.9.2 · 2026-11-30
 
 > 主题：**发布流程改为推送标签自动构建 Release。**
