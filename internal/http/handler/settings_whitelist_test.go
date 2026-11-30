@@ -50,6 +50,11 @@ func TestSettingsResponseDropsLegacyNativeFields(t *testing.T) {
 				setting.WechatPayURLKey:  "wxp://pay",
 				setting.AlipayPayURLKey:  "https://qr.alipay.com/pay",
 				setting.AlipayAccountKey: "pay@example.com",
+				// 运行参数：平铺回显。
+				setting.RateLoginLimitKey:     "5",
+				setting.RateLoginWindowKey:    "30s",
+				setting.NotifyPollIntervalKey: "3s",
+				setting.HistoryRetentionKey:   "0s",
 				// 历史残留键：不得回显。
 				"notifyUrl": "https://legacy.example/notify",
 				"returnUrl": "https://legacy.example/return",
@@ -78,7 +83,8 @@ func TestSettingsResponseDropsLegacyNativeFields(t *testing.T) {
 			t.Errorf("设置响应不应再返回 %q，实际 %v", removed, envelope.Data)
 		}
 	}
-	for _, required := range []string{"user", "key", "close", "wxpay", "zfbpay", "alipayAccount", "jkstate"} {
+	for _, required := range []string{"user", "key", "close", "wxpay", "zfbpay", "alipayAccount", "jkstate",
+		setting.RateLoginLimitKey, setting.RateLoginWindowKey, setting.NotifyPollIntervalKey, setting.HistoryRetentionKey} {
 		if _, exists := envelope.Data[required]; !exists {
 			t.Errorf("设置响应缺少 %q，实际 %v", required, envelope.Data)
 		}
@@ -94,6 +100,7 @@ func TestUpdateSettingsIgnoresLegacyNativeFields(t *testing.T) {
 
 	body := `{"user":"admin","pass":"","key":"new-key","close":"5",` +
 		`"wxpay":"wxp://new","zfbpay":"https://qr.alipay.com/new","alipayAccount":"pay@example.com",` +
+		`"rateLoginLimit":"5","rateLoginWindow":"30s","notifyPollInterval":"3s",` +
 		`"notifyUrl":"https://legacy.example/notify","returnUrl":"https://legacy.example/return","payQf":"1"}`
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodPost, "/api/config/settings", strings.NewReader(body))
@@ -107,5 +114,10 @@ func TestUpdateSettingsIgnoresLegacyNativeFields(t *testing.T) {
 		service.updated.AlipayPayURL != "https://qr.alipay.com/new" ||
 		service.updated.AlipayAccount != "pay@example.com" {
 		t.Fatalf("新字段未正确透传: %+v", service.updated)
+	}
+	if service.updated.Tunables[setting.RateLoginLimitKey] != "5" ||
+		service.updated.Tunables[setting.RateLoginWindowKey] != "30s" ||
+		service.updated.Tunables[setting.NotifyPollIntervalKey] != "3s" {
+		t.Fatalf("运行参数未正确透传: %+v", service.updated.Tunables)
 	}
 }

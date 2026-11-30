@@ -20,7 +20,9 @@ type RouterDeps struct {
 	Origin      string
 	RuntimeMode middleware.RuntimeMode
 	RateLimit   config.RateLimitConfig
-	Logger      *log.Logger
+	// RateRules 提供后台可热更新的限流额度；为 nil 时回落到 RateLimit 里的静态值。
+	RateRules func() config.RateLimitRules
+	Logger    *log.Logger
 }
 
 // NewRouter 只登记已确认的路径；未实现业务路径返回明确协议错误，不伪造成功。
@@ -231,10 +233,20 @@ func registerStatic(r *gin.Engine, h handler.Handlers, deps RouterDeps) {
 	r.GET("/index.html", serveIndex)
 }
 
+// resolveRateRules 返回限流额度提供器：后台可热更新时用动态快照，否则回落到静态配置。
+func resolveRateRules(deps RouterDeps) func() config.RateLimitRules {
+	if deps.RateRules != nil {
+		return deps.RateRules
+	}
+	staticRules := deps.RateLimit.Rules()
+	return func() config.RateLimitRules { return staticRules }
+}
+
 func registerAPI(r *gin.Engine, h handler.Handlers, deps RouterDeps) {
+	rateRules := resolveRateRules(deps)
 	api := r.Group("/api")
 
-	api.POST("/auth/login", middleware.NewIPRateLimit(deps.RateLimit.Login, deps.RateLimit.TrustedCIDRs, deps.RateLimit.TrustedIPs), h.Login)
+	api.POST("/auth/login", middleware.NewIPRateLimitProvider(func() config.RateLimitRule { return rateRules().Login }, deps.RateLimit.TrustedCIDRs, deps.RateLimit.TrustedIPs), h.Login)
 	api.POST("/auth/logout", middleware.TokenAuth(deps.TokenParser), h.Logout)
 
 	// 管理读写接口统一使用新 Token；只读模式只允许其中的读请求。
@@ -282,22 +294,22 @@ func registerAPI(r *gin.Engine, h handler.Handlers, deps RouterDeps) {
 	// VMQ 原生建单（/order/create）已下线：下单只走 EPay 三入口，收银台仅提供查询。
 	public := api.Group("")
 	public.GET("/order/get/:id",
-		middleware.NewIPRateLimit(deps.RateLimit.PublicRead, deps.RateLimit.TrustedCIDRs, deps.RateLimit.TrustedIPs),
-		middleware.NewTokenRateLimit(deps.RateLimit.PublicToken),
+		middleware.NewIPRateLimitProvider(func() config.RateLimitRule { return rateRules().PublicRead }, deps.RateLimit.TrustedCIDRs, deps.RateLimit.TrustedIPs),
+		middleware.NewTokenRateLimitProvider(func() config.RateLimitRule { return rateRules().PublicToken }),
 		h.Orders.GetAPI,
 	)
 	public.GET("/order/check/:id",
-		middleware.NewIPRateLimit(deps.RateLimit.PublicRead, deps.RateLimit.TrustedCIDRs, deps.RateLimit.TrustedIPs),
-		middleware.NewTokenRateLimit(deps.RateLimit.PublicToken),
+		middleware.NewIPRateLimitProvider(func() config.RateLimitRule { return rateRules().PublicRead }, deps.RateLimit.TrustedCIDRs, deps.RateLimit.TrustedIPs),
+		middleware.NewTokenRateLimitProvider(func() config.RateLimitRule { return rateRules().PublicToken }),
 		h.Orders.CheckAPI,
 	)
 	public.GET("/order/return-url/:id",
-		middleware.NewIPRateLimit(deps.RateLimit.PublicRead, deps.RateLimit.TrustedCIDRs, deps.RateLimit.TrustedIPs),
-		middleware.NewTokenRateLimit(deps.RateLimit.PublicToken),
+		middleware.NewIPRateLimitProvider(func() config.RateLimitRule { return rateRules().PublicRead }, deps.RateLimit.TrustedCIDRs, deps.RateLimit.TrustedIPs),
+		middleware.NewTokenRateLimitProvider(func() config.RateLimitRule { return rateRules().PublicToken }),
 		h.Orders.ReturnURLAPI,
 	)
 	public.GET("/qrcode/generate",
-		middleware.NewIPRateLimit(deps.RateLimit.QRCode, deps.RateLimit.TrustedCIDRs, deps.RateLimit.TrustedIPs),
+		middleware.NewIPRateLimitProvider(func() config.RateLimitRule { return rateRules().QRCode }, deps.RateLimit.TrustedCIDRs, deps.RateLimit.TrustedIPs),
 		h.QRCodes.GenerateAPI,
 	)
 	management.POST("/order/close/:id", h.Orders.CloseAPI)
@@ -306,12 +318,12 @@ func registerAPI(r *gin.Engine, h handler.Handlers, deps RouterDeps) {
 	// 因此路径必须是根级的 submit.php / mapi.php / api.php，不能挂在 /api 下。
 	// 未装配 EPay 用例时（例如只跑原生渠道的部署）不注册，避免出现空指针入口。
 	if h.EPayV1 != nil {
-		epayCreateLimit := middleware.NewIPRateLimit(deps.RateLimit.Create, deps.RateLimit.TrustedCIDRs, deps.RateLimit.TrustedIPs)
+		epayCreateLimit := middleware.NewIPRateLimitProvider(func() config.RateLimitRule { return rateRules().Create }, deps.RateLimit.TrustedCIDRs, deps.RateLimit.TrustedIPs)
 		writeGuard := middleware.WriteGuardAlways(deps.RuntimeMode)
 		r.Any("/submit.php", epayCreateLimit, writeGuard, h.EPayV1.Submit)
 		r.POST("/mapi.php", epayCreateLimit, writeGuard, h.EPayV1.MAPI)
 		r.Any("/api.php",
-			middleware.NewIPRateLimit(deps.RateLimit.PublicRead, deps.RateLimit.TrustedCIDRs, deps.RateLimit.TrustedIPs),
+			middleware.NewIPRateLimitProvider(func() config.RateLimitRule { return rateRules().PublicRead }, deps.RateLimit.TrustedCIDRs, deps.RateLimit.TrustedIPs),
 			h.EPayV1.API,
 		)
 	}
@@ -319,13 +331,14 @@ func registerAPI(r *gin.Engine, h handler.Handlers, deps RouterDeps) {
 }
 
 func registerMonitor(r *gin.Engine, h handler.Handlers, deps RouterDeps) {
+	rateRules := resolveRateRules(deps)
 	group := r.Group("/api/monitor", middleware.WriteGuardAlways(deps.RuntimeMode))
 	group.Any("/heart",
-		middleware.NewIPRateLimit(deps.RateLimit.MonitorHeart, deps.RateLimit.TrustedCIDRs, deps.RateLimit.TrustedIPs),
+		middleware.NewIPRateLimitProvider(func() config.RateLimitRule { return rateRules().MonitorHeart }, deps.RateLimit.TrustedCIDRs, deps.RateLimit.TrustedIPs),
 		h.Monitor.HeartbeatAPI,
 	)
 	group.Any("/push",
-		middleware.NewIPRateLimit(deps.RateLimit.MonitorPush, deps.RateLimit.TrustedCIDRs, deps.RateLimit.TrustedIPs),
+		middleware.NewIPRateLimitProvider(func() config.RateLimitRule { return rateRules().MonitorPush }, deps.RateLimit.TrustedCIDRs, deps.RateLimit.TrustedIPs),
 		h.Monitor.PushAPI,
 	)
 }

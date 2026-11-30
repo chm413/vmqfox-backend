@@ -6,6 +6,7 @@ import (
 	"log"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/hulisang/vmqfox-backend/internal/adapter/httpclient"
@@ -19,6 +20,7 @@ import (
 	"github.com/hulisang/vmqfox-backend/internal/http/handler"
 	"github.com/hulisang/vmqfox-backend/internal/http/middleware"
 	"github.com/hulisang/vmqfox-backend/internal/job"
+	"github.com/hulisang/vmqfox-backend/internal/tunables"
 	"github.com/hulisang/vmqfox-backend/internal/usecase"
 	"gorm.io/gorm"
 )
@@ -31,6 +33,7 @@ type App struct {
 	server     *http.Server
 	db         *gorm.DB
 	jobs       []backgroundJob
+	tunables   *tunables.Store
 	jobsCancel context.CancelFunc
 	jobsWG     sync.WaitGroup
 	start      sync.Once
@@ -77,6 +80,14 @@ func New(cfg config.Config, db *gorm.DB, tokenParser *auth.TokenService, logger 
 	passwords := auth.NewBcryptPasswordHasher()
 	qrImageCodec := qrcodeimage.New()
 
+	// 运行参数快照：环境变量只作为默认层，数据库设置优先。
+	// 首次 Reload 失败不阻塞启动（例如手工把某个值写坏），继续用环境变量默认值，
+	// 后台保存一次合法值或下一次轮询即可恢复。
+	tunableStore := tunables.New(settings, cfg.TunablesFromConfig(), logger)
+	if reloadErr := tunableStore.Reload(context.Background()); reloadErr != nil {
+		logger.Printf("运行参数加载失败，暂用环境变量默认值: %v", reloadErr)
+	}
+
 	// 主密钥自检放在用例装配之前：配错/缺失的主密钥必须比任何服务先失败，
 	// 否则会出现「进程起来了、界面正常、所有商户验签失败」的静默故障。
 	masterKeys, err := configureMasterKey(cfg.MasterKey, settings, logger)
@@ -98,6 +109,8 @@ func New(cfg config.Config, db *gorm.DB, tokenParser *auth.TokenService, logger 
 		Passwords:    passwords,
 		Settings:     settings,
 		Clock:        clock,
+		Tunables:     tunableStore,
+		Reloader:     tunableStore,
 	})
 	if err != nil {
 		return nil, err
@@ -168,6 +181,7 @@ func New(cfg config.Config, db *gorm.DB, tokenParser *auth.TokenService, logger 
 		PublicTokens: publicTokens,
 		SignTTL:      cfg.Jobs.MonitorSignTTL,
 		MatchSkew:    cfg.Jobs.MonitorMatchSkew,
+		Tunables:     tunableStore.Current,
 		// EPay 订单到账后要按商户协议生成回调载荷；原生订单不读这三项。
 		Merchants:    merchantRepo,
 		MerchantKeys: merchantKeyRepo,
@@ -186,6 +200,7 @@ func New(cfg config.Config, db *gorm.DB, tokenParser *auth.TokenService, logger 
 			Notifier:     httpclient.NewNotifier(nil, cfg.Outbound),
 			Clock:        clock,
 			MaxAttempts:  cfg.Jobs.NotificationMaxAttempts,
+			Tunables:     tunableStore.Current,
 			// V2 回调的 timestamp 有时效，必须在投递时重签；原生与 V1 仍用入队时的固化签名。
 			MerchantKeys: merchantKeyRepo,
 			MasterKeys:   masterKeys,
@@ -199,6 +214,7 @@ func New(cfg config.Config, db *gorm.DB, tokenParser *auth.TokenService, logger 
 			LeaseDuration:  cfg.Jobs.NotificationLeaseDuration,
 			BatchSize:      cfg.Jobs.NotificationBatchSize,
 			Concurrency:    cfg.Jobs.NotificationConcurrency,
+			Provider:       tunableStore.Current,
 		}, logger)
 		if workerErr != nil {
 			return nil, workerErr
@@ -213,6 +229,7 @@ func New(cfg config.Config, db *gorm.DB, tokenParser *auth.TokenService, logger 
 			Events:       paymentEvents,
 			Outbox:       outbox,
 			Retention:    cfg.Jobs.HistoryRetention,
+			Tunables:     tunableStore.Current,
 			// 关单与过期清理要按商户窗口判定，原生订单仍回落到全局 settings.close。
 			Merchants: merchantRepo,
 		})
@@ -224,6 +241,7 @@ func New(cfg config.Config, db *gorm.DB, tokenParser *auth.TokenService, logger 
 			AttemptTimeout:   cfg.Jobs.LifecycleAttemptTimeout,
 			HeartbeatTimeout: cfg.Jobs.MonitorHeartbeatTimeout,
 			BatchSize:        cfg.Jobs.LifecycleBatchSize,
+			Provider:         tunableStore.Current,
 		}, logger)
 		if workerErr != nil {
 			return nil, workerErr
@@ -249,12 +267,14 @@ func New(cfg config.Config, db *gorm.DB, tokenParser *auth.TokenService, logger 
 		Origin:      cfg.Server.AllowedOrigin,
 		RuntimeMode: middleware.RuntimeMode(cfg.Runtime.Mode),
 		RateLimit:   cfg.RateLimit,
+		RateRules:   tunableStore.RateRules,
 		Logger:      logger,
 	})
 
 	return &App{
 		db:              db,
 		jobs:            backgroundJobs,
+		tunables:        tunableStore,
 		MerchantRepo:    merchantRepo,
 		MerchantKeyRepo: merchantKeyRepo,
 		MasterKeys:      masterKeys,
@@ -271,11 +291,19 @@ func New(cfg config.Config, db *gorm.DB, tokenParser *auth.TokenService, logger 
 
 func (a *App) Start(ctx context.Context) {
 	a.start.Do(func() {
-		if ctx.Err() != nil || len(a.jobs) == 0 {
+		if ctx.Err() != nil {
 			return
 		}
 		jobContext, cancel := context.WithCancel(ctx)
 		a.jobsCancel = cancel
+		// 运行参数刷新与是否启用后台写任务无关：shadow 模式也要能热加载限流额度。
+		if a.tunables != nil {
+			a.jobsWG.Add(1)
+			go func() {
+				defer a.jobsWG.Done()
+				a.tunables.Run(jobContext, 10*time.Second)
+			}()
+		}
 		for _, job := range a.jobs {
 			a.jobsWG.Add(1)
 			go func(j backgroundJob) {

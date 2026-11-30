@@ -1,7 +1,7 @@
 package payment
 
 import (
-	"crypto/md5"
+	"crypto/md5" // #nosec G501 -- 仅用于识别旧版 MD5 签名，不参与任何放行判断
 	"encoding/hex"
 )
 
@@ -17,6 +17,6 @@ func LegacyPushSign(paymentType, price, timestamp, key string) string {
 }
 
 func md5Hex(value string) string {
-	sum := md5.Sum([]byte(value))
+	sum := md5.Sum([]byte(value)) // #nosec G401 -- 同上，仅用于识别旧版签名
 	return hex.EncodeToString(sum[:])
 }

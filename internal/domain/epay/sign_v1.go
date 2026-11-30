@@ -1,7 +1,7 @@
 package epay
 
 import (
-	"crypto/md5"
+	"crypto/md5" // #nosec G501 -- EPay V1 协议规定 MD5，不能单方面更换
 	"encoding/hex"
 	"sort"
 	"strings"
@@ -94,6 +94,6 @@ func isLowerMD5Hex(text string) bool {
 }
 
 func md5LowerHex(text string) string {
-	sum := md5.Sum([]byte(text))
+	sum := md5.Sum([]byte(text)) // #nosec G401 -- EPay V1 协议规定 MD5
 	return hex.EncodeToString(sum[:])
 }

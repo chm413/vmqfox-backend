@@ -41,7 +41,7 @@ func getSettingsHandler(service SettingsManager) gin.HandlerFunc {
 		}
 
 		values := result.Values
-		c.JSON(http.StatusOK, php.NewEnvelope(200, "成功", gin.H{
+		data := gin.H{
 			"user":          result.Username,
 			"pass":          "",
 			"key":           values[setting.MerchantKey],
@@ -52,7 +52,12 @@ func getSettingsHandler(service SettingsManager) gin.HandlerFunc {
 			"wxpay":         values[setting.WechatPayURLKey],
 			"zfbpay":        values[setting.AlipayPayURLKey],
 			"alipayAccount": values[setting.AlipayAccountKey],
-		}))
+		}
+		// 运行参数平铺返回，前端按同一份 key 渲染「运行参数」表单。
+		for _, key := range setting.TunableKeys() {
+			data[key] = values[key]
+		}
+		c.JSON(http.StatusOK, php.NewEnvelope(200, "成功", data))
 	}
 }
 
@@ -81,19 +86,26 @@ func updateSettingsHandler(service SettingsManager) gin.HandlerFunc {
 			c.JSON(http.StatusServiceUnavailable, php.NewEnvelope(503, "设置服务不可用", nil))
 			return
 		}
-		var request updateSettingsRequest
-		if err := c.ShouldBind(&request); err != nil {
+		params, err := scalarRequestParams(c)
+		if err != nil {
 			c.JSON(http.StatusOK, php.NewEnvelope(400, "设置参数无效", nil))
 			return
 		}
+		tunables := make(map[string]string, len(setting.TunableKeys()))
+		for _, key := range setting.TunableKeys() {
+			if value, exists := params[key]; exists {
+				tunables[key] = value
+			}
+		}
 		if err := service.Update(c.Request.Context(), usecase.UpdateSettingsInput{
-			Username:      request.User,
-			Password:      request.Pass,
-			MerchantKey:   request.Key,
-			CloseMinutes:  request.Close,
-			WechatPayURL:  request.Wxpay,
-			AlipayPayURL:  request.Zfbpay,
-			AlipayAccount: request.AlipayAccount,
+			Username:      params["user"],
+			Password:      params["pass"],
+			MerchantKey:   params["key"],
+			CloseMinutes:  params["close"],
+			WechatPayURL:  params["wxpay"],
+			AlipayPayURL:  params["zfbpay"],
+			AlipayAccount: params["alipayAccount"],
+			Tunables:      tunables,
 		}); err != nil {
 			writeSettingsError(c, err)
 			return

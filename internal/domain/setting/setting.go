@@ -11,6 +11,38 @@ const (
 	// AlipayAccountKey 是收款方支付宝账号（手机号或邮箱），仅用于生成「转账确认单」
 	// 深度链接；留空时收银台退回二维码扫码，行为与未配置前完全一致。
 	AlipayAccountKey = "alipayAccount"
+
+	// 以下为「运行参数」：V3.9 起可在后台修改，环境变量只作为首次启动的默认值。
+	// 密钥、数据库、监听地址、可信网段/出站白名单仍留在环境变量，避免把安全边界搬进数据库。
+	RateLoginLimitKey         = "rateLoginLimit"
+	RateLoginWindowKey        = "rateLoginWindow"
+	RateCreateLimitKey        = "rateCreateLimit"
+	RateCreateWindowKey       = "rateCreateWindow"
+	RatePublicReadLimitKey    = "ratePublicReadLimit"
+	RatePublicReadWindowKey   = "ratePublicReadWindow"
+	RatePublicTokenLimitKey   = "ratePublicTokenLimit"
+	RatePublicTokenWindowKey  = "ratePublicTokenWindow"
+	RateQRCodeLimitKey        = "rateQrcodeLimit"
+	RateQRCodeWindowKey       = "rateQrcodeWindow"
+	RateMonitorHeartLimitKey  = "rateMonitorHeartLimit"
+	RateMonitorHeartWindowKey = "rateMonitorHeartWindow"
+	RateMonitorPushLimitKey   = "rateMonitorPushLimit"
+	RateMonitorPushWindowKey  = "rateMonitorPushWindow"
+
+	NotifyPollIntervalKey      = "notifyPollInterval"
+	NotifyAttemptTimeoutKey    = "notifyAttemptTimeout"
+	NotifyLeaseDurationKey     = "notifyLeaseDuration"
+	NotifyBatchSizeKey         = "notifyBatchSize"
+	NotifyConcurrencyKey       = "notifyConcurrency"
+	NotifyMaxAttemptsKey       = "notifyMaxAttempts"
+	LifecyclePollIntervalKey   = "lifecyclePollInterval"
+	LifecycleAttemptTimeoutKey = "lifecycleAttemptTimeout"
+	LifecycleBatchSizeKey      = "lifecycleBatchSize"
+	MonitorHeartbeatTimeoutKey = "monitorHeartbeatTimeout"
+	MonitorSignTTLKey          = "monitorSignTtl"
+	MonitorMatchSkewKey        = "monitorMatchSkew"
+	HistoryRetentionKey        = "historyRetention"
+
 	// MasterKeyFingerprintKey 是主密钥自检指纹（HMAC 前 8 字节的十六进制）。
 	// 它由系统在首次启用主密钥时写入，仅用于启动期比对「环境里的主密钥是否还是
 	// 当初那一把」；本身不含密钥材料，也不参与任何加解密，因此归为非敏感项。
@@ -20,7 +52,41 @@ const (
 	MasterKeyFingerprintKey = "masterKeyFingerprint"
 )
 
-var allKeys = []string{
+// tunableKeys 是「运行参数」的完整 key 列表。
+// 顺序与后台表单一致：限流 → 通知投递 → 生命周期 → 监控匹配 → 历史保留。
+func tunableKeys() []string {
+	return []string{
+		RateLoginLimitKey, RateLoginWindowKey,
+		RateCreateLimitKey, RateCreateWindowKey,
+		RatePublicReadLimitKey, RatePublicReadWindowKey,
+		RatePublicTokenLimitKey, RatePublicTokenWindowKey,
+		RateQRCodeLimitKey, RateQRCodeWindowKey,
+		RateMonitorHeartLimitKey, RateMonitorHeartWindowKey,
+		RateMonitorPushLimitKey, RateMonitorPushWindowKey,
+		NotifyPollIntervalKey, NotifyAttemptTimeoutKey, NotifyLeaseDurationKey,
+		NotifyBatchSizeKey, NotifyConcurrencyKey, NotifyMaxAttemptsKey,
+		LifecyclePollIntervalKey, LifecycleAttemptTimeoutKey, LifecycleBatchSizeKey,
+		MonitorHeartbeatTimeoutKey, MonitorSignTTLKey, MonitorMatchSkewKey,
+		HistoryRetentionKey,
+	}
+}
+
+// TunableKeys 返回运行参数 key 的副本，供配置加载/后台表单使用。
+func TunableKeys() []string {
+	return append([]string(nil), tunableKeys()...)
+}
+
+// IsTunableKey 判断某个设置键是否属于运行参数。
+func IsTunableKey(key string) bool {
+	for _, item := range tunableKeys() {
+		if item == key {
+			return true
+		}
+	}
+	return false
+}
+
+var allKeys = append([]string{
 	MerchantKey,
 	LastHeartKey,
 	LastPayKey,
@@ -30,7 +96,7 @@ var allKeys = []string{
 	AlipayPayURLKey,
 	AlipayAccountKey,
 	MasterKeyFingerprintKey,
-}
+}, tunableKeys()...)
 
 func AllKeys() []string {
 	return append([]string(nil), allKeys...)

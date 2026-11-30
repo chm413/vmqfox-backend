@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hulisang/vmqfox-backend/internal/config"
 	"github.com/hulisang/vmqfox-backend/internal/domain/merchant"
 	"github.com/hulisang/vmqfox-backend/internal/domain/order"
 	"github.com/hulisang/vmqfox-backend/internal/domain/payment"
@@ -65,6 +66,8 @@ type MonitorServiceDeps struct {
 	SignTTL      time.Duration
 	// MatchSkew 是匹配订单时容忍的挂机端时钟偏差；必须不小于设备的实际时钟误差。
 	MatchSkew time.Duration
+	// Tunables 提供后台可热更新的签名窗口与匹配偏差；为 nil 时使用上面的静态值。
+	Tunables func() config.Tunables
 }
 
 type MonitorService struct {
@@ -81,6 +84,7 @@ type MonitorService struct {
 	masterKeys   *secret.Box
 	signTTL      time.Duration
 	matchSkew    time.Duration
+	tunables     func() config.Tunables
 }
 
 func NewMonitorService(deps MonitorServiceDeps) (*MonitorService, error) {
@@ -115,7 +119,33 @@ func NewMonitorService(deps MonitorServiceDeps) (*MonitorService, error) {
 		masterKeys:   deps.MasterKeys,
 		signTTL:      signTTL,
 		matchSkew:    matchSkew,
+		tunables:     deps.Tunables,
 	}, nil
+}
+
+// signTTLValue / matchSkewValue 每次取当前生效值，后台调整后无需重启。
+func (s *MonitorService) signTTLValue() time.Duration {
+	if s.tunables != nil {
+		if value := s.tunables().MonitorSignTTL; value > 0 {
+			return value
+		}
+	}
+	return s.signTTL
+}
+
+func (s *MonitorService) matchSkewValue() time.Duration {
+	if s.tunables != nil {
+		ttl := s.signTTLValue()
+		value := s.tunables().MonitorMatchSkew
+		if value < 0 {
+			return 0
+		}
+		if value > ttl {
+			return ttl
+		}
+		return value
+	}
+	return s.matchSkew
 }
 
 func (s *MonitorService) Heartbeat(ctx context.Context, input HeartbeatInput) error {
@@ -156,10 +186,14 @@ func (s *MonitorService) Push(ctx context.Context, input PaymentPushInput) (Paym
 		return PaymentPushResult{}, fail(CodeInvalidArgument, "缺少必要参数")
 	}
 	typeNumber, err := strconv.Atoi(input.Type)
-	if err != nil || !payment.Type(typeNumber).Valid() {
+	if err != nil || typeNumber < 1 || typeNumber > 2 {
 		return PaymentPushResult{}, fail(CodeInvalidArgument, "支付类型错误")
 	}
-	paymentType := payment.Type(typeNumber)
+	// 已完成 1..2 范围校验。
+	paymentType := payment.Type(typeNumber) // #nosec G115
+	if !paymentType.Valid() {
+		return PaymentPushResult{}, fail(CodeInvalidArgument, "支付类型错误")
+	}
 	priceCents, err := order.ParseAmountCents(input.Price)
 	if err != nil || priceCents <= 0 {
 		return PaymentPushResult{}, fail(CodeInvalidArgument, "价格错误")
@@ -188,7 +222,7 @@ func (s *MonitorService) Push(ctx context.Context, input PaymentPushInput) (Paym
 	if !ok {
 		return PaymentPushResult{}, fail(CodeInvalidArgument, "时间戳格式错误")
 	}
-	createdBefore := eventTime.Add(s.matchSkew)
+	createdBefore := eventTime.Add(s.matchSkewValue())
 	eventKey := paymentEventKey(input.Type, input.Price, input.Timestamp)
 	result := PaymentPushResult{}
 	// paid / notify 跨出事务闭包：支付事实提交后，仍要按 markPaid 的结论决定是否降级通知状态。
@@ -383,7 +417,7 @@ func (s *MonitorService) checkTimestampFreshness(raw string, now time.Time) erro
 	if skew < 0 {
 		skew = -skew
 	}
-	if skew > s.signTTL {
+	if skew > s.signTTLValue() {
 		return fail(CodeStaleTimestamp, "请求时间戳超出允许窗口，请校准挂机端设备时间")
 	}
 	return nil

@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/hulisang/vmqfox-backend/internal/config"
 	"github.com/hulisang/vmqfox-backend/internal/domain/epay"
 	"github.com/hulisang/vmqfox-backend/internal/domain/merchant"
 	"github.com/hulisang/vmqfox-backend/internal/domain/order"
@@ -57,6 +58,8 @@ type NotificationServiceDeps struct {
 	MasterKeys   *secret.Box
 	// MaxAttempts 是单条通知的最大投递次数，超过后转入终态，避免无限重试。
 	MaxAttempts int
+	// Tunables 提供后台可热更新的最大投递次数；为 nil 时使用 MaxAttempts。
+	Tunables func() config.Tunables
 }
 
 type NotificationService struct {
@@ -68,6 +71,7 @@ type NotificationService struct {
 	merchantKeys port.MerchantKeyRepository
 	masterKeys   *secret.Box
 	maxAttempts  int
+	tunables     func() config.Tunables
 }
 
 // defaultNotificationMaxAttempts 与指数退避配合，覆盖约 8 小时的商户不可用窗口。
@@ -142,7 +146,18 @@ func NewNotificationService(deps NotificationServiceDeps) (*NotificationService,
 		merchantKeys: deps.MerchantKeys,
 		masterKeys:   deps.MasterKeys,
 		maxAttempts:  maxAttempts,
+		tunables:     deps.Tunables,
 	}, nil
+}
+
+// maxAttemptsValue 每次投递取当前上限，后台调整后无需重启。
+func (s *NotificationService) maxAttemptsValue() int {
+	if s.tunables != nil {
+		if value := s.tunables().NotificationMaxAttempts; value > 0 {
+			return value
+		}
+	}
+	return s.maxAttempts
 }
 
 func (s *NotificationService) DeliverNext(ctx context.Context, leaseDuration time.Duration) (DeliveryStats, error) {
@@ -359,7 +374,7 @@ func (s *NotificationService) settleDelivered(ctx context.Context, message port.
 func (s *NotificationService) settleFailed(ctx context.Context, message port.OutboxMessage, reason string, now time.Time) error {
 	attempts := message.Attempts + 1
 	nextAttemptAt := now.Add(notificationBackoff(attempts))
-	dead := attempts >= s.maxAttempts
+	dead := attempts >= s.maxAttemptsValue()
 	return s.transactions.WithinTransaction(ctx, func(txCtx context.Context) error {
 		value, err := s.orders.FindByOrderIDForUpdate(txCtx, message.AggregateID)
 		if err != nil {

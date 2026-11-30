@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hulisang/vmqfox-backend/internal/config"
 	"github.com/hulisang/vmqfox-backend/internal/domain/setting"
 	"github.com/hulisang/vmqfox-backend/internal/port"
 )
@@ -27,6 +28,8 @@ type LifecycleServiceDeps struct {
 	Retention time.Duration
 	// Merchants 用于按商户配置的关单窗口判定过期；为 nil 时全部回落全局 settings.close。
 	Merchants port.MerchantRepository
+	// Tunables 提供后台可热更新的历史保留时长；为 nil 时使用 Retention。
+	Tunables func() config.Tunables
 }
 
 type LifecycleStats struct {
@@ -46,6 +49,7 @@ type LifecycleService struct {
 	outbox       port.OutboxRepository
 	retention    time.Duration
 	merchants    port.MerchantRepository
+	tunables     func() config.Tunables
 
 	pruneMu   sync.Mutex
 	lastPrune time.Time
@@ -65,7 +69,20 @@ func NewLifecycleService(deps LifecycleServiceDeps) (*LifecycleService, error) {
 		outbox:       deps.Outbox,
 		retention:    deps.Retention,
 		merchants:    deps.Merchants,
+		tunables:     deps.Tunables,
 	}, nil
+}
+
+// retentionValue 每次清理取当前保留时长，后台调整后无需重启。
+func (s *LifecycleService) retentionValue() time.Duration {
+	if s.tunables != nil {
+		value := s.tunables().HistoryRetention
+		if value < 0 {
+			return 0
+		}
+		return value
+	}
+	return s.retention
 }
 
 func (s *LifecycleService) Maintain(ctx context.Context, heartbeatTimeout time.Duration, batchSize int) (LifecycleStats, error) {
@@ -87,7 +104,8 @@ func (s *LifecycleService) Maintain(ctx context.Context, heartbeatTimeout time.D
 // pruneHistory 清理过期的到账事件与已完结的通知消息，防止幂等表与 outbox 无限增长。
 // 清理失败不影响订单状态推进，只作为独立错误上报。
 func (s *LifecycleService) pruneHistory(ctx context.Context, now time.Time) (int64, error) {
-	if s.retention <= 0 || s.events == nil || s.outbox == nil {
+	retention := s.retentionValue()
+	if retention <= 0 || s.events == nil || s.outbox == nil {
 		return 0, nil
 	}
 	s.pruneMu.Lock()
@@ -96,7 +114,7 @@ func (s *LifecycleService) pruneHistory(ctx context.Context, now time.Time) (int
 		return 0, nil
 	}
 
-	cutoff := now.Add(-s.retention)
+	cutoff := now.Add(-retention)
 	events, err := s.events.PruneBefore(ctx, cutoff)
 	if err != nil {
 		return 0, wrap(CodeDependency, "清理历史到账事件失败", err)

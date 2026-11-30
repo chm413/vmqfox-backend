@@ -1,6 +1,6 @@
 # V免签 (VMQFox) —— 单用户 Go 语言免签支付网关
 
-![版本](https://img.shields.io/github/v/release/hulisang/vmqfox-backend?label=%E7%89%88%E6%9C%AC&color=brightgreen) ![Go](https://img.shields.io/badge/Go-1.26.11-00ADD8?label=Go) ![纯Go单二进制](https://img.shields.io/badge/%E6%9E%B6%E6%9E%84-%E7%BA%AFGO%E5%8D%95%E4%BA%8C%E8%BF%9B%E5%88%B6-4A7C59) ![构建发布](https://github.com/hulisang/vmqfox-backend/actions/workflows/build-and-release.yml/badge.svg) ![Docker镜像](https://github.com/hulisang/vmqfox-backend/actions/workflows/docker-publish.yml/badge.svg)
+![版本](https://img.shields.io/github/v/release/hulisang/vmqfox-backend?label=%E7%89%88%E6%9C%AC&color=brightgreen) ![Go](https://img.shields.io/badge/Go-1.27.4-00ADD8?label=Go) ![纯Go单二进制](https://img.shields.io/badge/%E6%9E%B6%E6%9E%84-%E7%BA%AFGO%E5%8D%95%E4%BA%8C%E8%BF%9B%E5%88%B6-4A7C59) ![构建发布](https://github.com/hulisang/vmqfox-backend/actions/workflows/build-and-release.yml/badge.svg) ![Docker镜像](https://github.com/hulisang/vmqfox-backend/actions/workflows/docker-publish.yml/badge.svg)
 
 本项目是针对个人开发者的免签支付网关。现已完成**全面重构**，从原 ThinkPHP 8 版本彻底收敛为 **纯 Go 语言版本 (Go-only)**，移除了对 PHP、PHP-FPM、Composer 以及外部 Redis 的任何依赖。
 
@@ -16,6 +16,7 @@
 * **单用户无状态设计**：面向个人开发者，采用单管理员模型，抛弃了复杂的多租户和 RBAC 表；使用无状态 JWT 方案作为管理后台的鉴权基石。
 * **EPay 多商户聚合（V3.4）**：平台可扮演 EPay 支付平台，为多个接入方开商户（兼容独角数卡等插件）。商户密钥 AES-256-GCM 加密存储、明文只在创建/轮换时出现一次；支持 V1（共享密钥 MD5）与 V2（RSA 双向签名，含 ±300s 时间戳防重放）两种协议、按商户设置订单有效期、两代密钥轮换验签、密钥操作审计；管理台提供完整的商户管理界面（开通选协议、录入商户公钥、轮换、查平台公钥）。平台不提供商户登录/自助后台，全部商户由运营者手动管理；已有商户可在不换 pid 的前提下追加开通另一协议。详见[商户接入与运营](docs/EPay商户接入与运营.md)。
 * **高可靠金额占锁（Price Lock）**：同一时间同类额度分配独立锁，并在 Pending 订单物理删除、超时关闭、或支付成功时自动级联释放，避免金额占死与重复占款。
+* **运行参数后台热更新（V3.9）**：限流额度、Outbox 投递节奏、生命周期扫描、监控签名窗口/匹配偏差、历史保留时长均可在管理台「设置 → 运行参数」调整，保存后最长 10 秒生效（限流立即生效），无需重启；密钥、数据库、可信网段等安全边界仍留在环境变量。
 * **事务型消息通知（Outbox Pattern）**：保障订单支付与异步通知投递的强一致性。采用后台定时 Worker 驱动重试机制（指数退避），且首选新版 POST 规范化请求发送，支持历史 GET（Query 传参）形式的回退投递。
 * **双模式健康检查**：支持 `/health` 与 `/ready` 接口，分别反馈进程活跃度及后端数据库连接的健康情况，适合各种容器编排和反向代理监控。
 
@@ -24,6 +25,13 @@
 ## ⚙️ 核心环境变量配置
 
 系统通过读取环境变量进行配置，支持读取根目录 `.env` 文件。
+
+> **V3.9 起：运行参数已迁移到后台管理。**
+> `VMQ_RATE_*`、`VMQ_NOTIFICATION_*`、`VMQ_LIFECYCLE_*`、`VMQ_MONITOR_HEARTBEAT_TIMEOUT` /
+> `VMQ_MONITOR_SIGN_TTL` / `VMQ_MONITOR_MATCH_SKEW`、`VMQ_HISTORY_RETENTION`
+> 仍可在这里设置，但只作为**首次启动的默认值**；保存过系统设置后以数据库为准，
+> 日常调整请在管理台「设置 → 运行参数」完成（保存后热加载）。
+> 密钥、数据库、监听地址、可信代理网段、出站 SSRF 白名单等安全边界**仍然只从环境变量读取**。
 
 | 环境变量名 | 默认值 | 描述 |
 | :--- | :--- | :--- |
@@ -85,7 +93,7 @@ cd ..
 使用 Docker 或 CI 时无需手动执行本步骤：镜像的 `web-builder` 阶段与发布工作流都会从源码重新构建并校验资源完整性。
 
 ### 1. 本地直接编译运行
-确保您已配置 Go 1.26.11 或更高环境。
+确保您已配置 Go 1.27.4 或更高环境。
 
 ```bash
 # 编译可执行程序（前提：已完成上一步的前端构建）

@@ -107,8 +107,13 @@ func createMerchantHandler(service MerchantManager) gin.HandlerFunc {
 		protocol := merchant.ProtocolEPayV1
 		if rawProtocol, ok := params["protocol"]; ok && strings.TrimSpace(rawProtocol) != "" {
 			value, parseErr := strconv.Atoi(strings.TrimSpace(rawProtocol))
-			parsed := merchant.Protocol(value)
-			if parseErr != nil || !parsed.Valid() {
+			if parseErr != nil || value < 1 || value > 2 {
+				c.JSON(http.StatusOK, php.NewEnvelope(400, "协议版本无效，只支持 1 或 2", nil))
+				return
+			}
+			// 已完成 1..2 范围校验。
+			parsed := merchant.Protocol(value) // #nosec G115
+			if !parsed.Valid() {
 				c.JSON(http.StatusOK, php.NewEnvelope(400, "协议版本无效，只支持 1 或 2", nil))
 				return
 			}
@@ -254,8 +259,13 @@ func enableMerchantProtocolHandler(service MerchantManager) gin.HandlerFunc {
 			return
 		}
 		protocolValue, err := strconv.Atoi(strings.TrimSpace(params["protocol"]))
-		protocol := merchant.Protocol(protocolValue)
-		if err != nil || !protocol.Valid() {
+		if err != nil || protocolValue < 1 || protocolValue > 2 {
+			c.JSON(http.StatusOK, php.NewEnvelope(400, "协议版本无效，只支持 1 或 2", nil))
+			return
+		}
+		// 已完成 1..2 范围校验。
+		protocol := merchant.Protocol(protocolValue) // #nosec G115
+		if !protocol.Valid() {
 			c.JSON(http.StatusOK, php.NewEnvelope(400, "协议版本无效，只支持 1 或 2", nil))
 			return
 		}
@@ -314,8 +324,13 @@ func rotateMerchantKeyHandler(service MerchantManager) gin.HandlerFunc {
 			return
 		}
 		protocolValue, err := strconv.Atoi(strings.TrimSpace(params["protocol"]))
-		protocol := merchant.Protocol(protocolValue)
-		if err != nil || !protocol.Valid() {
+		if err != nil || protocolValue < 1 || protocolValue > 2 {
+			c.JSON(http.StatusOK, php.NewEnvelope(400, "协议版本无效，只支持 1 或 2", nil))
+			return
+		}
+		// 已完成 1..2 范围校验。
+		protocol := merchant.Protocol(protocolValue) // #nosec G115
+		if !protocol.Valid() {
 			c.JSON(http.StatusOK, php.NewEnvelope(400, "协议版本无效，只支持 1 或 2", nil))
 			return
 		}

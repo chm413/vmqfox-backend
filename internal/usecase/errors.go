@@ -6,7 +6,7 @@ type ErrorCode string
 
 const (
 	CodeInvalidArgument    ErrorCode = "invalid_argument"
-	CodeInvalidCredentials ErrorCode = "invalid_credentials"
+	CodeInvalidCredentials ErrorCode = "invalid_credentials" // #nosec G101 -- 错误码常量，非凭据
 	CodeInvalidSignature   ErrorCode = "invalid_signature"
 	CodeDeprecatedSignAlgo ErrorCode = "deprecated_signature_algorithm"
 	CodeStaleTimestamp     ErrorCode = "stale_timestamp"

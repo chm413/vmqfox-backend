@@ -54,9 +54,9 @@ func NormalizeAmount(cents int64) string {
 	var magnitude uint64
 	if negative {
 		// 走无符号幅值，避免对 math.MinInt64 取反溢出。
-		magnitude = uint64(-(cents + 1)) + 1
+		magnitude = uint64(-(cents + 1)) + 1 // #nosec G115 -- 分值为 ParseAmountCents 范围内的整数
 	} else {
-		magnitude = uint64(cents)
+		magnitude = uint64(cents) // #nosec G115 -- 同上
 	}
 
 	// 角分固定两位：7 分 → "07"，50 分 → "50"。

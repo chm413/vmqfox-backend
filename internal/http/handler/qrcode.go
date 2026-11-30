@@ -91,8 +91,13 @@ func listQRCodesHandler(service QRCodeManager, fixedType *payment.Type) gin.Hand
 		filterType := fixedType
 		if filterType == nil && strings.TrimSpace(c.Query("type")) != "" {
 			value, parseErr := strconv.Atoi(c.Query("type"))
-			parsed := payment.Type(value)
-			if parseErr != nil || !parsed.Valid() {
+			if parseErr != nil || value < 1 || value > 2 {
+				c.JSON(http.StatusOK, php.NewEnvelope(400, "支付类型错误", nil))
+				return
+			}
+			// 已完成 1..2 范围校验。
+			parsed := payment.Type(value) // #nosec G115
+			if !parsed.Valid() {
 				c.JSON(http.StatusOK, php.NewEnvelope(400, "支付类型错误", nil))
 				return
 			}
@@ -136,8 +141,13 @@ func createQRCodeHandler(service QRCodeManager, fixedType *payment.Type) gin.Han
 			paymentType = *fixedType
 		} else {
 			value, parseErr := strconv.Atoi(params["type"])
-			paymentType = payment.Type(value)
-			if parseErr != nil || !paymentType.Valid() {
+			if parseErr != nil || value < 1 || value > 2 {
+				c.JSON(http.StatusOK, php.NewEnvelope(400, "支付类型错误", nil))
+				return
+			}
+			// 已完成 1..2 范围校验。
+			paymentType = payment.Type(value) // #nosec G115
+			if !paymentType.Valid() {
 				c.JSON(http.StatusOK, php.NewEnvelope(400, "支付类型错误", nil))
 				return
 			}
@@ -180,8 +190,13 @@ func setQRCodeStateHandler(service QRCodeManager) gin.HandlerFunc {
 			return
 		}
 		stateNumber, err := strconv.Atoi(params["state"])
-		state := qrcode.State(stateNumber)
-		if err != nil || !state.Valid() {
+		if err != nil || stateNumber < 0 || stateNumber > 1 {
+			c.JSON(http.StatusOK, php.NewEnvelope(400, "二维码状态无效", nil))
+			return
+		}
+		// 已完成 0..1 范围校验。
+		state := qrcode.State(stateNumber) // #nosec G115
+		if !state.Valid() {
 			c.JSON(http.StatusOK, php.NewEnvelope(400, "二维码状态无效", nil))
 			return
 		}

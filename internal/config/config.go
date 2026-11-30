@@ -651,7 +651,7 @@ func parseAllowCIDR(raw string) ([]*net.IPNet, []net.IP) {
 func loadDotEnv() {
 	candidates := []string{".env", "../.env"}
 	for _, path := range candidates {
-		data, err := os.ReadFile(path)
+		data, err := os.ReadFile(path) // #nosec G304 -- 候选路径固定为 .env / ../.env，不接受用户输入
 		if err != nil {
 			continue
 		}

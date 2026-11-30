@@ -144,8 +144,8 @@ func (b *Box) aead(version int) (cipher.AEAD, error) {
 // protocol 按单字节写入（int8 负值取补码）；purpose 为 ASCII，不可含 0x00。
 func AAD(merchantID int64, protocol int8, purpose string) []byte {
 	buf := make([]byte, 0, 8+1+1+1+len(purpose))
-	buf = binary.BigEndian.AppendUint64(buf, uint64(merchantID))
-	buf = append(buf, 0x00, byte(protocol), 0x00)
+	buf = binary.BigEndian.AppendUint64(buf, uint64(merchantID)) // #nosec G115 -- merchantID 由调用方保证 > 0
+	buf = append(buf, 0x00, byte(protocol), 0x00)                // #nosec G115 -- protocol 只取 1/2
 	return append(buf, purpose...)
 }
 

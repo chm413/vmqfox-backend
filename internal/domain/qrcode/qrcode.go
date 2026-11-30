@@ -1,7 +1,7 @@
 package qrcode
 
 import (
-	"crypto/md5"
+	"crypto/sha256"
 	"encoding/hex"
 
 	"github.com/hulisang/vmqfox-backend/internal/domain/payment"
@@ -22,7 +22,7 @@ func (s State) Valid() bool {
 }
 
 func CacheKey(content string) string {
-	sum := md5.Sum([]byte(content))
+	sum := sha256.Sum256([]byte(content))
 	return hex.EncodeToString(sum[:])
 }
 

@@ -51,14 +51,14 @@ func (m OrderRow) ToDomain() order.Order {
 		OrderID:           m.OrderID,
 		PublicToken:       m.PublicToken,
 		PayID:             m.PayID,
-		Type:              payment.Type(m.PaymentType),
+		Type:              payment.Type(m.PaymentType), // #nosec G115 -- 列为 tinyint，取值受数据库约束
 		EpayType:          m.EpayType,
 		MerchantOrderName: m.MerchantOrderName,
 		PriceCents:        m.PriceCent,
 		ReallyPriceCents:  m.ReallyPriceCent,
 		PriceText:         m.PriceText,
 		ReallyPriceText:   m.ReallyPriceText,
-		State:             order.Status(m.State),
+		State:             order.Status(m.State), // #nosec G115 -- 列为 tinyint，取值受数据库约束
 		Param:             m.Param,
 		PayURL:            m.PayURL,
 		IsAuto:            m.IsAuto,
@@ -88,8 +88,8 @@ func (m QRCodeRow) ToDomain() qrcode.QRCode {
 		ID:         m.ID,
 		PayURL:     m.PayURL,
 		PriceCents: m.PriceCent,
-		Type:       payment.Type(m.PaymentType),
-		State:      qrcode.State(m.State),
+		Type:       payment.Type(m.PaymentType), // #nosec G115 -- 列为 tinyint，取值受数据库约束
+		State:      qrcode.State(m.State),       // #nosec G115 -- 同上
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"log"
 	"time"
 
+	"github.com/hulisang/vmqfox-backend/internal/config"
 	"github.com/hulisang/vmqfox-backend/internal/usecase"
 )
 
@@ -18,6 +19,8 @@ type LifecycleWorkerConfig struct {
 	AttemptTimeout   time.Duration
 	HeartbeatTimeout time.Duration
 	BatchSize        int
+	// Provider 提供后台可热更新的运行参数；为 nil 时使用上面的静态值。
+	Provider func() config.Tunables
 }
 
 type LifecycleWorker struct {
@@ -41,24 +44,39 @@ func NewLifecycleWorker(maintenance LifecycleMaintenance, config LifecycleWorker
 
 func (w *LifecycleWorker) Run(ctx context.Context) {
 	w.runOnce(ctx)
-	ticker := time.NewTicker(w.config.PollInterval)
-	defer ticker.Stop()
-
 	for {
+		interval := w.currentTunables().LifecyclePollInterval
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-time.After(interval):
 			w.runOnce(ctx)
 		}
 	}
 }
 
+func (w *LifecycleWorker) currentTunables() config.Tunables {
+	if w.config.Provider != nil {
+		return w.config.Provider()
+	}
+	return config.Tunables{
+		LifecyclePollInterval:   w.config.PollInterval,
+		LifecycleAttemptTimeout: w.config.AttemptTimeout,
+		LifecycleBatchSize:      w.config.BatchSize,
+		MonitorHeartbeatTimeout: w.config.HeartbeatTimeout,
+	}
+}
+
 func (w *LifecycleWorker) runOnce(ctx context.Context) {
+	current := w.currentTunables()
+	batchSize := current.LifecycleBatchSize
+	if batchSize < 1 {
+		batchSize = 1
+	}
 	closedOrders := 0
 	for ctx.Err() == nil {
-		attemptCtx, cancel := context.WithTimeout(ctx, w.config.AttemptTimeout)
-		stats, err := w.maintenance.Maintain(attemptCtx, w.config.HeartbeatTimeout, w.config.BatchSize)
+		attemptCtx, cancel := context.WithTimeout(ctx, current.LifecycleAttemptTimeout)
+		stats, err := w.maintenance.Maintain(attemptCtx, current.MonitorHeartbeatTimeout, batchSize)
 		cancel()
 		closedOrders += stats.ClosedOrders
 		if err != nil {
@@ -67,7 +85,7 @@ func (w *LifecycleWorker) runOnce(ctx context.Context) {
 			}
 			return
 		}
-		if stats.ClosedOrders < w.config.BatchSize {
+		if stats.ClosedOrders < batchSize {
 			break
 		}
 	}

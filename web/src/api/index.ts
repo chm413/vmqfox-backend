@@ -194,6 +194,35 @@ export interface SystemSettings {
   zfbpay: string
   /** 收款方支付宝账号，用于生成转账确认单；留空即退回二维码扫码。 */
   alipayAccount: string
+
+  // 运行参数（V3.9 起后台可改；环境变量只作为首次启动的默认值）
+  rateLoginLimit: string
+  rateLoginWindow: string
+  rateCreateLimit: string
+  rateCreateWindow: string
+  ratePublicReadLimit: string
+  ratePublicReadWindow: string
+  ratePublicTokenLimit: string
+  ratePublicTokenWindow: string
+  rateQrcodeLimit: string
+  rateQrcodeWindow: string
+  rateMonitorHeartLimit: string
+  rateMonitorHeartWindow: string
+  rateMonitorPushLimit: string
+  rateMonitorPushWindow: string
+  notifyPollInterval: string
+  notifyAttemptTimeout: string
+  notifyLeaseDuration: string
+  notifyBatchSize: string
+  notifyConcurrency: string
+  notifyMaxAttempts: string
+  lifecyclePollInterval: string
+  lifecycleAttemptTimeout: string
+  lifecycleBatchSize: string
+  monitorHeartbeatTimeout: string
+  monitorSignTtl: string
+  monitorMatchSkew: string
+  historyRetention: string
 }
 
 export const settingsApi = {

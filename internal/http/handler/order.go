@@ -132,8 +132,13 @@ func listOrdersAPIHandler(service OrderManager) gin.HandlerFunc {
 		var state *order.Status
 		if rawState := strings.TrimSpace(c.Query("state")); rawState != "" {
 			value, parseErr := strconv.Atoi(rawState)
-			parsed := order.Status(value)
-			if parseErr != nil || !parsed.Valid() {
+			if parseErr != nil || value < -1 || value > 2 {
+				c.JSON(http.StatusOK, php.NewEnvelope(400, "订单状态无效", nil))
+				return
+			}
+			// 已完成范围校验，int8 转换不会溢出。
+			parsed := order.Status(value) // #nosec G115
+			if !parsed.Valid() {
 				c.JSON(http.StatusOK, php.NewEnvelope(400, "订单状态无效", nil))
 				return
 			}

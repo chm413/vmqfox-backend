@@ -27,17 +27,27 @@ type fixedWindowLimiter struct {
 	lastTrim time.Time
 }
 
-// NewIPRateLimit 创建按客户端地址隔离的固定窗口限流器。
+// NewIPRateLimit 创建按客户端地址隔离的固定窗口限流器（静态额度，供测试/嵌入使用）。
 func NewIPRateLimit(rule config.RateLimitRule, trustedCIDRs []*net.IPNet, trustedIPs []net.IP) gin.HandlerFunc {
+	return NewIPRateLimitProvider(func() config.RateLimitRule { return rule }, trustedCIDRs, trustedIPs)
+}
+
+// NewIPRateLimitProvider 每次请求读取一次额度：后台改限流后无需重启即可生效。
+func NewIPRateLimitProvider(provider func() config.RateLimitRule, trustedCIDRs []*net.IPNet, trustedIPs []net.IP) gin.HandlerFunc {
 	resolver := NewClientIPResolver(trustedCIDRs, trustedIPs)
-	return newRateLimitMiddleware(rule, func(c *gin.Context) string {
+	return newRateLimitMiddleware(provider, func(c *gin.Context) string {
 		return "ip:" + resolver.Resolve(c)
 	})
 }
 
 // NewTokenRateLimit 创建按公开令牌隔离的固定窗口限流器；令牌只以摘要进入内存键。
 func NewTokenRateLimit(rule config.RateLimitRule) gin.HandlerFunc {
-	return newRateLimitMiddleware(rule, func(c *gin.Context) string {
+	return NewTokenRateLimitProvider(func() config.RateLimitRule { return rule })
+}
+
+// NewTokenRateLimitProvider 是 NewTokenRateLimit 的热更新版本。
+func NewTokenRateLimitProvider(provider func() config.RateLimitRule) gin.HandlerFunc {
+	return newRateLimitMiddleware(provider, func(c *gin.Context) string {
 		token := c.Param("token")
 		if token == "" {
 			// 公开路由沿用历史 :id 路径参数，但其语义已经切换为 publicToken。
@@ -48,16 +58,19 @@ func NewTokenRateLimit(rule config.RateLimitRule) gin.HandlerFunc {
 	})
 }
 
-func newRateLimitMiddleware(rule config.RateLimitRule, keyFunc func(*gin.Context) string) gin.HandlerFunc {
-	limiter := &fixedWindowLimiter{
-		rule:    rule,
-		buckets: make(map[string]rateBucket),
+func newRateLimitMiddleware(provider func() config.RateLimitRule, keyFunc func(*gin.Context) string) gin.HandlerFunc {
+	if provider == nil {
+		provider = func() config.RateLimitRule { return config.RateLimitRule{} }
 	}
+	limiter := &fixedWindowLimiter{buckets: make(map[string]rateBucket)}
 	return func(c *gin.Context) {
+		rule := provider()
 		if c.Request.Method == http.MethodOptions || rule.Limit < 1 || rule.Window <= 0 {
 			c.Next()
 			return
 		}
+		// 额度变化时清空旧窗口，避免「调大额度后仍被旧计数挡住」或「调小后窗口边界错乱」。
+		limiter.applyRule(rule)
 
 		allowed, retryAfter, remaining := limiter.allow(keyFunc(c), time.Now())
 		c.Header("X-RateLimit-Limit", formatInt(rule.Limit))
@@ -70,6 +83,17 @@ func newRateLimitMiddleware(rule config.RateLimitRule, keyFunc func(*gin.Context
 		c.Header("Retry-After", formatInt(retryAfter))
 		c.AbortWithStatusJSON(http.StatusTooManyRequests, php.NewEnvelope(429, "请求过于频繁，请稍后重试", nil))
 	}
+}
+
+func (l *fixedWindowLimiter) applyRule(rule config.RateLimitRule) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.rule == rule {
+		return
+	}
+	l.rule = rule
+	l.buckets = make(map[string]rateBucket)
+	l.lastTrim = time.Time{}
 }
 
 func (l *fixedWindowLimiter) allow(key string, now time.Time) (bool, int, int) {

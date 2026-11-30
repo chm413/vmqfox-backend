@@ -38,6 +38,47 @@ func TestFixedWindowLimiterIsolatesAndTrimsBuckets(t *testing.T) {
 	}
 }
 
+func TestTokenRateLimitProviderHotReloads(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	limit := 1
+	provider := func() config.RateLimitRule {
+		return config.RateLimitRule{Limit: limit, Window: time.Minute}
+	}
+	router.GET("/check/:token", NewTokenRateLimitProvider(provider), func(c *gin.Context) {
+		c.Status(http.StatusNoContent)
+	})
+	request := func() *httptest.ResponseRecorder {
+		recorder := httptest.NewRecorder()
+		router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/check/token-a", nil))
+		return recorder
+	}
+
+	if recorder := request(); recorder.Code != http.StatusNoContent {
+		t.Fatalf("首次请求应放行，实际 %d", recorder.Code)
+	}
+	if recorder := request(); recorder.Code != http.StatusTooManyRequests {
+		t.Fatalf("额度 1 的第二次请求应 429，实际 %d", recorder.Code)
+	}
+	// 后台把额度调大：必须立即清空旧窗口，否则新额度要等窗口过期才生效。
+	limit = 5
+	firstAfterReload := request()
+	if firstAfterReload.Code != http.StatusNoContent {
+		t.Fatalf("额度调整后应立即放行，实际 %d", firstAfterReload.Code)
+	}
+	if got := firstAfterReload.Header().Get("X-RateLimit-Limit"); got != "5" {
+		t.Fatalf("响应头应反映新额度 5，实际 %q", got)
+	}
+	for index := 0; index < 4; index++ {
+		if recorder := request(); recorder.Code != http.StatusNoContent {
+			t.Fatalf("新额度内第 %d 次请求应放行，实际 %d", index+2, recorder.Code)
+		}
+	}
+	if recorder := request(); recorder.Code != http.StatusTooManyRequests {
+		t.Fatalf("新额度耗尽后应 429，实际 %d", recorder.Code)
+	}
+}
+
 func TestTokenRateLimitReturns429AndSkipsOptions(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
