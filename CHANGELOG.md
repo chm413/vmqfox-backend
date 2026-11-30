@@ -2,6 +2,19 @@
 
 本文件从 V3.7 开始维护。更早版本的变更以 Git 标签（`V3.6` 及以前）和 GitHub Release 说明为准。
 
+## V3.9.2 · 2026-11-30
+
+> 主题：**发布流程改为推送标签自动构建 Release。**
+
+- `build-and-release` 从纯手动触发改为 **`push` 标签自动触发**（`V*` / `v*`），
+  推送标签即自动构建四平台二进制、创建/更新 GitHub Release。
+- 保留 `workflow_dispatch` 作为补发/重跑入口（输入同一标签即可），产物路径与自动触发一致。
+- 自动触发时 checkout 标签指向的提交，`RELEASE_TAG` 从 `github.ref_name` 解析；
+  手动触发时使用输入标签。同一标签用 `concurrency` 串行，避免并发写出半成品 Release。
+- 发布门禁新增前端 `pnpm test` 与后端 `gofmt` 检查（原先只有 `pnpm build` / `go vet` / `go test`）。
+- 不再需要先手动打标签再点工作流：`git push origin V3.9.2` 即可完成发布；镜像由
+  `docker-publish` 在同一次标签推送中并行发布。
+
 ## V3.9.1 · 2026-11-30
 
 > 主题：**编译基线调整为 Go 1.26 系列最新补丁。**

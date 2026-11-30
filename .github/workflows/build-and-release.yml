@@ -5,7 +5,13 @@ name: Build and release Go backend
 # 可变 tag 一旦被上游替换，攻击者即可向所有下游用户下发带后门的产物。
 # 行尾注释保留可读版本号，由 .github/dependabot.yml 自动维护。
 
+# 自动发布：推送 V*/v* 标签即构建并发布 Release（同时 docker-publish 会发镜像）。
+# 保留 workflow_dispatch 用于补发/重跑历史标签，两者产物路径完全一致。
 on:
+  push:
+    tags:
+      - "v*"
+      - "V*"
   workflow_dispatch:
     inputs:
       tag_name:
@@ -16,6 +22,11 @@ on:
 permissions:
   contents: write
 
+# 同一标签只允许一个发布任务；不取消进行中的任务，避免留下半成品 Release。
+concurrency:
+  group: release-${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag_name || github.ref_name }}
+  cancel-in-progress: false
+
 env:
   GO_VERSION: "1.26.11"
   NODE_VERSION: "24"
@@ -25,9 +36,15 @@ env:
 jobs:
   build-and-release:
     runs-on: ubuntu-latest
+    env:
+      # push 触发时 ref_name 就是标签名（如 V3.9.2）；手动触发时用输入值。
+      RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag_name || github.ref_name }}
     steps:
       - name: Checkout code
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          # 自动触发时 checkout 标签指向的提交；手动补发时 checkout 输入标签。
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag_name || github.ref }}
 
       # 固定到 v4.3.0 的 SHA：仓库中 @v4 浮动 tag 当前实际指向的正是这个提交，
       # 冻结在现状不会引入行为变化。最新的 v4.4.0 交给 Dependabot 单独开 PR 升级。
@@ -57,6 +74,7 @@ jobs:
         run: |
           set -euo pipefail
           pnpm install --frozen-lockfile
+          pnpm test
           pnpm build
 
       - name: Verify embedded asset integrity
@@ -81,6 +99,12 @@ jobs:
       - name: Static analysis and tests
         run: |
           set -euo pipefail
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "以下文件未通过 gofmt："
+            printf '%s\n' "$unformatted"
+            exit 1
+          fi
           go vet ./...
           go test ./...
 
@@ -96,12 +120,13 @@ jobs:
             CGO_ENABLED=0 GOOS=windows GOARCH="$arch" go build -trimpath -ldflags="-s -w" -o "dist/vmqfox-api-windows-$arch.exe" ./cmd/vmqfox-api
           done
           cp database/schema.sql env.example dist/
-          tar -czf "vmqfox-backend-${{ inputs.tag_name }}.tar.gz" -C dist .
+          tar -czf "vmqfox-backend-${RELEASE_TAG}.tar.gz" -C dist .
 
-      # overwrite_files 允许对同一 tag 重复发布时直接替换旧包（如修订 V3.0）
+      # overwrite_files 允许对同一 tag 重复发布时直接替换旧包（如修订 V3.0）。
+      # 自动触发时标签已存在，action 只创建/更新该标签对应的 Release。
       - name: Create Release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65  # v2.6.2
         with:
-          tag_name: ${{ inputs.tag_name }}
+          tag_name: ${{ env.RELEASE_TAG }}
           overwrite_files: true
-          files: vmqfox-backend-${{ inputs.tag_name }}.tar.gz
+          files: vmqfox-backend-${{ env.RELEASE_TAG }}.tar.gz

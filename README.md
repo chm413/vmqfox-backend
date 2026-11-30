@@ -311,6 +311,9 @@ printf '%s' 't=1773500000000' | openssl dgst -sha256 -hmac 'testkey123456' -hex
 
 变更记录见 [CHANGELOG.md](CHANGELOG.md)。
 
+发布：推送 `V*` / `v*` 标签会自动触发 Release 构建与 GHCR 镜像发布（无需手动点 workflow）；
+如需补发/重跑历史标签，可手动触发 `build-and-release` 并填入同一标签。
+
 修改代码后建议按以下顺序自检；本仓库没有额外的集成脚本，质量门禁与发布工作流保持一致：
 
 ```bash
