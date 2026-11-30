@@ -1,8 +1,8 @@
 module github.com/hulisang/vmqfox-backend
 
-// go 1.27.4 是当前最新稳定补丁版，包含 net/http、crypto/x509 等
+// go 1.26.11 是 1.26 系列的最新补丁版，包含 net/http、crypto/x509 等
 // 标准库的安全修复。降级前先跑 govulncheck，否则会把已修的可达漏洞重新引回来。
-go 1.27.4
+go 1.26.11
 
 require (
 	github.com/gin-gonic/gin v1.12.0

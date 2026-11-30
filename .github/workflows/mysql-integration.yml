@@ -29,7 +29,7 @@ concurrency:
 env:
   # 必须与 build-and-release.yml 的 GO_VERSION 保持一致：两边跑的是同一份代码，
   # 工具链漂移会让「发版能编、门禁不能编」这类问题变得难以复现。
-  GO_VERSION: "1.27.4"
+  GO_VERSION: "1.26.11"
 
 jobs:
   mysql-integration:
