@@ -153,3 +153,64 @@ func TestSettingsUpdateRejectsInvalidTunables(t *testing.T) {
 var _ port.SettingRepository = (*mapSettings)(nil)
 var _ port.AdminCredentialRepository = (*settingsTestCredentials)(nil)
 var _ port.PasswordHasher = settingsTestPasswords{}
+
+// TestSettingsUpdateValidatesAlipayUserID 锁定支付宝 UID 校验：
+// 手机号/邮箱不是 userId，必须在保存期拒绝；合法 UID 落新键并清空旧键。
+func TestSettingsUpdateValidatesAlipayUserID(t *testing.T) {
+	provider := &settingsTestTunables{current: config.DefaultTunables()}
+	service, settings, _ := newSettingsServiceUnderTest(t, provider)
+
+	err := service.Update(context.Background(), UpdateSettingsInput{
+		MerchantKey:  "comm-key",
+		CloseMinutes: "5",
+		AlipayUserID: "pay@example.com",
+	})
+	if err == nil {
+		t.Fatal("邮箱不是支付宝 UID，保存必须失败")
+	}
+	if code, _ := ErrorCodeOf(err); code != CodeInvalidArgument {
+		t.Fatalf("应为 CodeInvalidArgument，实际 %v", code)
+	}
+	if _, exists := settings.values[setting.AlipayUserIDKey]; exists {
+		t.Fatal("校验失败不得写入 UID")
+	}
+
+	err = service.Update(context.Background(), UpdateSettingsInput{
+		MerchantKey:  "comm-key",
+		CloseMinutes: "5",
+		AlipayUserID: " 2088123456789012 ",
+	})
+	if err != nil {
+		t.Fatalf("合法 UID 保存失败: %v", err)
+	}
+	if got := settings.values[setting.AlipayUserIDKey]; got != "2088123456789012" {
+		t.Fatalf("UID 未去除空格落库，实际 %q", got)
+	}
+	if got := settings.values[setting.LegacyAlipayAccountKey]; got != "" {
+		t.Fatalf("旧键应被清空，实际 %q", got)
+	}
+}
+
+// TestSettingsGetMigratesLegacyUID 锁定旧库兼容：旧键里已经是 2088 UID 时，读取展示到新键。
+func TestSettingsGetMigratesLegacyUID(t *testing.T) {
+	provider := &settingsTestTunables{current: config.DefaultTunables()}
+	service, settings, _ := newSettingsServiceUnderTest(t, provider)
+	settings.values[setting.LegacyAlipayAccountKey] = "2088999999999999"
+
+	view, err := service.Get(context.Background())
+	if err != nil {
+		t.Fatalf("读取设置失败: %v", err)
+	}
+	if got := view.Values[setting.AlipayUserIDKey]; got != "2088999999999999" {
+		t.Fatalf("旧键中的合法 UID 应回显到新键，实际 %q", got)
+	}
+
+	settings.values[setting.LegacyAlipayAccountKey] = "pay@example.com"
+	view, err = service.Get(context.Background())
+	if err != nil {
+		t.Fatalf("读取设置失败: %v", err)
+	}
+	if got := view.Values[setting.AlipayUserIDKey]; got != "" {
+		t.Fatalf("旧键中的邮箱不得迁移为 UID，实际 %q", got)
+	}
+}

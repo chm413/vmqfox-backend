@@ -149,7 +149,7 @@ export const SettingsView: React.FC = () => {
     close: '5',
     wxpay: '',
     zfbpay: '',
-    alipayAccount: '',
+    alipayUserId: '',
   })
 
   useEffect(() => {
@@ -288,17 +288,17 @@ export const SettingsView: React.FC = () => {
               </p>
               <div className="space-y-1.5">
                 <label className="text-xs font-medium text-muted-foreground">
-                  支付宝收款账号（手机号或邮箱）
+                  支付宝 UID（2088 开头）
                 </label>
                 <Input
-                  value={formData.alipayAccount || ''}
+                  value={formData.alipayUserId || ''}
                   onChange={(e) =>
-                    setFormData((prev) => ({ ...prev, alipayAccount: e.target.value }))
+                    setFormData((prev) => ({ ...prev, alipayUserId: e.target.value }))
                   }
-                  placeholder="例如 13800138000 或 pay@example.com"
+                  placeholder="例如 2088xxxxxxxxxxxx"
                 />
                 <p className="text-xs text-muted-foreground">
-                  必须是能正常收款的支付宝账号；填错会导致跳转后转账页空白。
+                  必须是收款人的支付宝 UID，不是手机号/邮箱；填错会导致跳转后转账页空白。
                 </p>
               </div>
             </div>

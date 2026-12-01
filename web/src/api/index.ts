@@ -192,8 +192,8 @@ export interface SystemSettings {
   close: string
   wxpay: string
   zfbpay: string
-  /** 收款方支付宝账号，用于生成转账确认单；留空即退回二维码扫码。 */
-  alipayAccount: string
+  /** 收款人支付宝 UID（2088 开头），用于生成转账深度链接；留空即退回二维码扫码。 */
+  alipayUserId: string
 
   // 运行参数（V3.9 起后台可改；环境变量只作为首次启动的默认值）
   rateLoginLimit: string
@@ -259,9 +259,9 @@ export interface PublicOrderInfo {
    */
   alipayScheme?: string
   /**
-   * 收款方支付宝账号，仅转账确认单订单非空，供桌面端/扫码失败时手动转账兜底展示。
+   * 收款人支付宝 UID，仅转账兜底订单非空，供桌面端/扫码失败时手动转账兜底展示。
    */
-  alipayAccount?: string
+  alipayUserId?: string
 }
 
 // 商户管理模块（EPay 多商户）

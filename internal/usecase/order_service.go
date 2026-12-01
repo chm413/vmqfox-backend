@@ -34,9 +34,9 @@ type OrderView struct {
 	// AlipayScheme 是支付宝转账确认单深度链接；仅当支付方式为支付宝且后台
 	// 配置了收款账号时非空，其余情况为空串，收银台据此退回二维码扫码。
 	AlipayScheme string
-	// AlipayAccount 是收款方支付宝账号，仅支付宝订单且配置了收款账号时非空。
+	// AlipayUserID 是收款人支付宝 UID（2088 开头），仅支付宝订单且配置了 UID 时非空。
 	// 收银台在「无码转账」订单的桌面端/扫码失败兜底里展示，让付款人能手动转账。
-	AlipayAccount string
+	AlipayUserID string
 }
 
 type ListOrdersInput struct {
@@ -150,35 +150,44 @@ func (s *OrderService) Get(ctx context.Context, publicToken string) (OrderView, 
 	}
 	view := orderView(value, minutes, s.clock.Now())
 	view.AlipayScheme = s.alipayTransferScheme(ctx, value)
-	view.AlipayAccount = s.alipayAccount(ctx, value)
+	view.AlipayUserID = s.alipayUserID(ctx, value)
 	return view, nil
 }
 
-// alipayAccount 返回收款方支付宝账号，仅支付宝订单返回，其余为空。
-// 与 alipayTransferScheme 共用同一读取路径，保证「有 scheme 必有账号」一致。
-func (s *OrderService) alipayAccount(ctx context.Context, value order.Order) string {
+// alipayUserID 返回收款人支付宝 UID，仅支付宝订单返回，其余为空。
+// 新键优先；旧库 alipayAccount 如果已经是合法 2088 UID 则兼容读取。
+func (s *OrderService) alipayUserID(ctx context.Context, value order.Order) string {
 	if value.Type != payment.Alipay {
 		return ""
 	}
-	account, err := s.settings.Get(ctx, setting.AlipayAccountKey)
-	if err != nil {
-		return ""
+	userID, err := s.settings.Get(ctx, setting.AlipayUserIDKey)
+	if err == nil && payment.IsValidAlipayUserID(userID) {
+		return strings.TrimSpace(userID)
 	}
-	return account
+	legacy, legacyErr := s.settings.Get(ctx, setting.LegacyAlipayAccountKey)
+	if legacyErr == nil && payment.IsValidAlipayUserID(legacy) {
+		return strings.TrimSpace(legacy)
+	}
+	return ""
 }
 
-// alipayTransferScheme 生成支付宝转账确认单链接，金额取实付金额（reallyPrice）——
+// alipayTransferScheme 生成支付宝转账深度链接，金额取实付金额（reallyPrice）——
 // 与到账匹配使用的金额保持一致，避免预填金额与实际应付款不符。
+// memo 取本系统交易号（PayID），便于用户在支付宝账单里对应订单。
 // 任何一步缺失都返回空串，让收银台安静地退回扫码，不向用户暴露配置缺失。
 func (s *OrderService) alipayTransferScheme(ctx context.Context, value order.Order) string {
 	if value.Type != payment.Alipay {
 		return ""
 	}
-	account, err := s.settings.Get(ctx, setting.AlipayAccountKey)
-	if err != nil {
+	userID := s.alipayUserID(ctx, value)
+	if userID == "" {
 		return ""
 	}
-	return payment.AlipayTransferScheme(account, order.FormatCents(value.ReallyPriceCents))
+	memo := strings.TrimSpace(value.PayID)
+	if memo == "" {
+		memo = strings.TrimSpace(value.OrderID)
+	}
+	return payment.AlipayTransferScheme(userID, order.FormatCents(value.ReallyPriceCents), memo)
 }
 
 // findPublicOrder 统一公开订单令牌校验与查询；格式错误和不存在都返回相同结果，避免形成订单存在性探针。
@@ -407,16 +416,27 @@ func (s *OrderService) resolvePayURL(ctx context.Context, paymentType payment.Ty
 		method = "微信"
 	}
 	if settings[key] == "" {
-		// 支付宝转账确认单兜底：没配任何收款码但配了收款账号，按订单临时拼接 scheme。
+		// 支付宝转账兜底：没配任何收款码但配了合法 UID，按订单临时拼接 scheme。
 		// 注意：scheme 是 alipays:// 深链，**不能**写进 pay_url —— 收银台二维码区与 EPay 的
 		// qrcode 字段都会把它当成二维码内容渲染，而深链扫不出二维码，会得到一张废码。
 		// 转账入口由收银台独立用 order.alipayScheme 生成，这里 pay_url 保持为空即可。
-		if paymentType == payment.Alipay && settings[setting.AlipayAccountKey] != "" {
+		if paymentType == payment.Alipay && effectiveAlipayUserID(settings) != "" {
 			return "", true, nil
 		}
 		return "", false, fail(CodeConfiguration, "暂无可用支付二维码，请在后台【系统设置】或【"+method+"二维码】中配置")
 	}
 	return settings[key], true, nil
+}
+
+// effectiveAlipayUserID 从已加载的设置里选出生效的 UID：新键优先，旧键只接受合法 2088 值。
+func effectiveAlipayUserID(settings map[string]string) string {
+	if userID := strings.TrimSpace(settings[setting.AlipayUserIDKey]); payment.IsValidAlipayUserID(userID) {
+		return userID
+	}
+	if legacy := strings.TrimSpace(settings[setting.LegacyAlipayAccountKey]); payment.IsValidAlipayUserID(legacy) {
+		return legacy
+	}
+	return ""
 }
 
 func (s *OrderService) readCloseMinutes(ctx context.Context) (int, error) {

@@ -19,6 +19,7 @@
 * **运行参数后台热更新（V3.9）**：限流额度、Outbox 投递节奏、生命周期扫描、监控签名窗口/匹配偏差、历史保留时长均可在管理台「设置 → 运行参数」调整，保存后最长 10 秒生效（限流立即生效），无需重启；密钥、数据库、可信网段等安全边界仍留在环境变量。
 * **事务型消息通知（Outbox Pattern）**：保障订单支付与异步通知投递的强一致性。采用后台定时 Worker 驱动重试机制（指数退避），且首选新版 POST 规范化请求发送，支持历史 GET（Query 传参）形式的回退投递。
 * **启动期 schema 版本比对与自动迁移（V3.10）**：启动时比对 `schema_migrations` 与二进制内嵌迁移序列；落后则自动补齐（`VMQ_AUTO_MIGRATE`，writer 模式），数据库版本高于程序、迁移记录缺口、shadow 只读实例等异常一律拒绝启动并给出修复指令；多实例用 MySQL `GET_LOCK` 串行化，避免并发 DDL。
+* **支付宝转账深链（V3.11）**：配置收款人 2088 UID 后，支付宝订单在无可用收款码时生成 `alipays://` 转账深链，预填 UID、实付金额与交易号备注，用户在支付宝内确认即可；手机号/邮箱不再作为收款标识。
 * **双模式健康检查**：支持 `/health` 与 `/ready` 接口，分别反馈进程活跃度及后端数据库连接的健康情况，适合各种容器编排和反向代理监控。
 
 ---
@@ -230,7 +231,7 @@ Release 包 `vmqfox-backend-V3.2.tar.gz` 内含 `vmqfox-api-windows-amd64.exe`�
 * **系统配置**：
   * `GET /api/config/settings` - 获取系统收款配置、有效期、区分额度方式等。
   * `POST /api/config/settings` (及别名 `POST /api/config/save`) - 保存/更新系统全局配置与管理员密码。
-  * `alipayAccount` 配置项用于填写收款方支付宝账号（手机号或邮箱），与 `zfbpay` 收款码相互独立：前者只影响收银台是否给出转账确认单深链，后者仍是到账核销的凭证来源。留空时收银台退回纯二维码扫码，行为与未引入该配置前完全一致。
+  * `alipayUserId` 配置项用于填写收款人**支付宝 UID**（2088 开头，不是手机号/邮箱），与 `zfbpay` 收款码相互独立：前者只影响收银台是否给出转账深链，后者仍是到账核销的凭证来源。留空时收银台退回纯二维码扫码，行为与未引入该配置前完全一致。
   * `GET /api/config/monitor` - 读取当前系统配置的监控心跳状态。
   * `POST /api/config/monitor` - 手动覆盖监控状态参数 `jkstate`（该值是监控端在线状态而非总开关，手动写入会在下次心跳或生命周期任务时被自动纠正，仅为兼容旧客户端保留）。
 
@@ -244,7 +245,7 @@ Release 包 `vmqfox-backend-V3.2.tar.gz` 内含 `vmqfox-api-windows-amd64.exe`�
   * `GET /assets/*` - 带内容哈希的静态资源，响应 `Cache-Control: public, max-age=31536000, immutable`。
 * **收银台链路（供 EPay `payurl` 使用，不对外建单）**：
   * `GET /api/order/get/:publicToken` - 获取前台收银台支付展示参数；只接受 64 位随机公开令牌，响应不包含内部订单号、回调地址或透传参数。
-  * 支付宝订单在配置了 `alipayAccount` 时，上述响应会额外带 `alipayScheme`：支付宝转账确认单深链，形如 `alipays://platformapi/startapp?account=13800138000&actionType=toAccount&amount=1.00&appId=20000116`，金额已按 `reallyPrice` 预填，用户点击后直接进入收款方与金额都已锁定的确认页，无需手输。微信订单该字段为空串。
+  * 支付宝订单在配置了 `alipayUserId` 时，上述响应会额外带 `alipayScheme`：支付宝「转账到账户」深链，形如 `alipays://platformapi/startapp?appId=09999988&actionType=toAccount&goBack=NO&amount=1.00&userId=2088XXXXXXXXXXXX&memo=<交易号>`，金额已按 `reallyPrice` 预填、memo 为本系统交易号，用户点击后直接进入收款人与金额都已锁定的转账页。微信订单该字段为空串。
   * 深链只是支付便利通道，不参与任何判定。收银台始终并列展示二维码，到账识别仍由挂机端推送 `type` + `price` 后按原金额匹配逻辑核销，支付宝与微信两条链路完全一致。
   * `GET /api/order/check/:publicToken` - 轮询订单状态；只返回状态和剩余时间，不下发回跳地址。
   * `GET /api/order/return-url/:publicToken` - 订单支付成功后才返回服务端按 EPay 协议签名的回跳地址；历史 VMQ 订单不再提供该能力。

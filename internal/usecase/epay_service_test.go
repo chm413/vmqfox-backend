@@ -393,8 +393,8 @@ func TestEPayCreateOverloadedWhenAllCandidatesLocked(t *testing.T) {
 // （会被收银台/EPay 当成二维码渲染成废码）；转账入口由收银台独立生成。
 func TestEPayCreateAlipayTransferSchemeWhenNoCode(t *testing.T) {
 	service, env := epayV1TestService(t, map[string]string{
-		setting.AlipayAccountKey: "payee@example.com",
-		setting.AlipayPayURLKey:  "",
+		setting.AlipayUserIDKey: "2088123456789012",
+		setting.AlipayPayURLKey: "",
 	})
 
 	result, err := service.Create(context.Background(), epayV1Input("ORDER-T1", "12.50"))
@@ -423,8 +423,8 @@ func TestEPayCreateAlipayTransferSchemeWhenNoCode(t *testing.T) {
 // base 被占用时推进到下一个空闲价位，scheme 金额跟着实收金额走。
 func TestEPayCreateTransferAdvancesPastLockedBase(t *testing.T) {
 	service, env := epayV1TestService(t, map[string]string{
-		setting.AlipayAccountKey: "payee@example.com",
-		setting.AlipayPayURLKey:  "",
+		setting.AlipayUserIDKey: "2088123456789012",
+		setting.AlipayPayURLKey: "",
 	})
 	env.locks.taken[1250] = true
 
@@ -444,8 +444,8 @@ func TestEPayCreateTransferAdvancesPastLockedBase(t *testing.T) {
 // 微信没配收款码时必须明确报配置错误，不能静默建出一笔无法支付的订单。
 func TestEPayCreateWechatWithoutCodeFails(t *testing.T) {
 	service, env := epayV1TestService(t, map[string]string{
-		setting.AlipayAccountKey: "payee@example.com",
-		setting.WechatPayURLKey:  "",
+		setting.AlipayUserIDKey: "2088123456789012",
+		setting.WechatPayURLKey: "",
 	})
 	input := epayV1Input("ORDER-T4", "12.50")
 	input.Type = "wxpay"

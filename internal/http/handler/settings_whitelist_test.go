@@ -45,11 +45,11 @@ func TestSettingsResponseDropsLegacyNativeFields(t *testing.T) {
 		view: usecase.SettingsView{
 			Username: "admin",
 			Values: map[string]string{
-				setting.MerchantKey:      "comm-key",
-				setting.CloseMinutesKey:  "5",
-				setting.WechatPayURLKey:  "wxp://pay",
-				setting.AlipayPayURLKey:  "https://qr.alipay.com/pay",
-				setting.AlipayAccountKey: "pay@example.com",
+				setting.MerchantKey:     "comm-key",
+				setting.CloseMinutesKey: "5",
+				setting.WechatPayURLKey: "wxp://pay",
+				setting.AlipayPayURLKey: "https://qr.alipay.com/pay",
+				setting.AlipayUserIDKey: "2088123456789012",
 				// 运行参数：平铺回显。
 				setting.RateLoginLimitKey:     "5",
 				setting.RateLoginWindowKey:    "30s",
@@ -83,7 +83,7 @@ func TestSettingsResponseDropsLegacyNativeFields(t *testing.T) {
 			t.Errorf("设置响应不应再返回 %q，实际 %v", removed, envelope.Data)
 		}
 	}
-	for _, required := range []string{"user", "key", "close", "wxpay", "zfbpay", "alipayAccount", "jkstate",
+	for _, required := range []string{"user", "key", "close", "wxpay", "zfbpay", "alipayUserId", "jkstate",
 		setting.RateLoginLimitKey, setting.RateLoginWindowKey, setting.NotifyPollIntervalKey, setting.HistoryRetentionKey} {
 		if _, exists := envelope.Data[required]; !exists {
 			t.Errorf("设置响应缺少 %q，实际 %v", required, envelope.Data)
@@ -99,7 +99,7 @@ func TestUpdateSettingsIgnoresLegacyNativeFields(t *testing.T) {
 	engine := newSettingsTestEngine(service)
 
 	body := `{"user":"admin","pass":"","key":"new-key","close":"5",` +
-		`"wxpay":"wxp://new","zfbpay":"https://qr.alipay.com/new","alipayAccount":"pay@example.com",` +
+		`"wxpay":"wxp://new","zfbpay":"https://qr.alipay.com/new","alipayUserId":"2088123456789012",` +
 		`"rateLoginLimit":"5","rateLoginWindow":"30s","notifyPollInterval":"3s",` +
 		`"notifyUrl":"https://legacy.example/notify","returnUrl":"https://legacy.example/return","payQf":"1"}`
 	recorder := httptest.NewRecorder()
@@ -112,7 +112,7 @@ func TestUpdateSettingsIgnoresLegacyNativeFields(t *testing.T) {
 	}
 	if service.updated.MerchantKey != "new-key" || service.updated.WechatPayURL != "wxp://new" ||
 		service.updated.AlipayPayURL != "https://qr.alipay.com/new" ||
-		service.updated.AlipayAccount != "pay@example.com" {
+		service.updated.AlipayUserID != "2088123456789012" {
 		t.Fatalf("新字段未正确透传: %+v", service.updated)
 	}
 	if service.updated.Tunables[setting.RateLoginLimitKey] != "5" ||

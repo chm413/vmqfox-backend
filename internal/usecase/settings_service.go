@@ -8,6 +8,7 @@ import (
 
 	"github.com/hulisang/vmqfox-backend/internal/config"
 	"github.com/hulisang/vmqfox-backend/internal/domain/admin"
+	"github.com/hulisang/vmqfox-backend/internal/domain/payment"
 	"github.com/hulisang/vmqfox-backend/internal/domain/setting"
 	"github.com/hulisang/vmqfox-backend/internal/port"
 )
@@ -35,9 +36,9 @@ type UpdateSettingsInput struct {
 	CloseMinutes string
 	WechatPayURL string
 	AlipayPayURL string
-	// AlipayAccount 是收款方支付宝账号，用于生成转账确认单深度链接。
+	// AlipayUserID 是收款人支付宝 UID（2088 开头），用于生成转账深度链接。
 	// 允许为空：为空时收银台退回二维码扫码，不影响既有下单与到账匹配。
-	AlipayAccount string
+	AlipayUserID string
 	// Tunables 是本次提交的运行参数原始文本（key 必须是 setting.IsTunableKey）。
 	// 未提交的键沿用当前生效值，因此后台可以分段保存。
 	Tunables map[string]string
@@ -103,6 +104,14 @@ func (s *SettingsService) Get(ctx context.Context) (SettingsView, error) {
 	for key, value := range s.currentTunables().SettingsMap() {
 		values[key] = value
 	}
+	// 旧库迁移：历史 alipayAccount 如果本身就是 2088 UID，则作为新键的初值展示；
+	// 手机号/邮箱不是合法 userId，不参与 scheme 生成，保持空白等待管理员重新填写。
+	if strings.TrimSpace(values[setting.AlipayUserIDKey]) == "" {
+		legacy := strings.TrimSpace(values[setting.LegacyAlipayAccountKey])
+		if payment.IsValidAlipayUserID(legacy) {
+			values[setting.AlipayUserIDKey] = legacy
+		}
+	}
 	return SettingsView{Username: credential.Username, Values: values}, nil
 }
 
@@ -118,12 +127,15 @@ func (s *SettingsService) Update(ctx context.Context, input UpdateSettingsInput)
 	if err != nil || closeMinutes <= 0 {
 		return fail(CodeInvalidArgument, "订单有效期无效")
 	}
-	alipayAccount := strings.TrimSpace(input.AlipayAccount)
-	if len([]byte(alipayAccount)) > 128 {
-		return fail(CodeInvalidArgument, "支付宝收款账号长度不能超过 128 个字节")
+	alipayUserID := strings.TrimSpace(input.AlipayUserID)
+	if len([]byte(alipayUserID)) > 64 {
+		return fail(CodeInvalidArgument, "支付宝 UID 长度不能超过 64 个字节")
 	}
-	if strings.ContainsAny(alipayAccount, " \t\r\n") {
-		return fail(CodeInvalidArgument, "支付宝收款账号不能包含空白字符")
+	if strings.ContainsAny(alipayUserID, " \t\r\n") {
+		return fail(CodeInvalidArgument, "支付宝 UID 不能包含空白字符")
+	}
+	if alipayUserID != "" && !payment.IsValidAlipayUserID(alipayUserID) {
+		return fail(CodeInvalidArgument, "支付宝 UID 必须以 2088 开头且只包含数字")
 	}
 
 	// 运行参数：在「当前生效值」之上覆盖本次提交的键，再整体校验。
@@ -153,7 +165,8 @@ func (s *SettingsService) Update(ctx context.Context, input UpdateSettingsInput)
 	settingsToWrite[setting.CloseMinutesKey] = strconv.Itoa(closeMinutes)
 	settingsToWrite[setting.WechatPayURLKey] = input.WechatPayURL
 	settingsToWrite[setting.AlipayPayURLKey] = input.AlipayPayURL
-	settingsToWrite[setting.AlipayAccountKey] = alipayAccount
+	settingsToWrite[setting.AlipayUserIDKey] = alipayUserID
+	settingsToWrite[setting.LegacyAlipayAccountKey] = ""
 
 	if err := s.transactions.WithinTransaction(ctx, func(txCtx context.Context) error {
 		credential, err := s.credentials.GetForUpdate(txCtx)

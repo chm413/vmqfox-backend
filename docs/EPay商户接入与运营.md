@@ -145,8 +145,8 @@ V2 与 V1 的差异只有三处：**签名算法（SHA256withRSA）、`timestamp
   （`price_cent = 0`），或回落到系统设置里的 `wxpay` / `zfbpay`。历史按金额创建的码不再参与选码。
 - 为区分并发订单，系统会在下单金额基础上**向上微调**（最多 +0.09 元）；
   以 `payurl` 收银台展示的 **`reallyPrice`** 为准，回调 `money` 仍是下单金额 `price`。
-- 支付宝可配置 `alipayAccount` 走「转账确认单」深度链接；此时若没配任何收款码，
-  收银台展示收款账号 + 实付金额，`pay_url` / `qrcode` 为空（深链不能当二维码）。
+- 支付宝可配置收款人 UID（`alipayUserId`，2088 开头）走「转账到账户」深度链接；此时若没配任何收款码，
+  收银台展示收款 UID + 实付金额，`pay_url` / `qrcode` 为空（深链不能当二维码），`alipayScheme` 携带 `userId`/`amount`/`memo`。
 
 ## 4. 密钥轮换（运营）
 

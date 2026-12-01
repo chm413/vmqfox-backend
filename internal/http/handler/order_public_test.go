@@ -108,7 +108,7 @@ func TestNewOrderHandlers(t *testing.T) {
 // 哪天 apiOrderViewData 少赋一个字段，domain 用例照样全绿，
 // 而收银台会静默退回扫码——用户以为「点了没反应」，排障会去查前端。
 func TestPublicOrderViewCarriesAlipayScheme(t *testing.T) {
-	const scheme = "alipays://platformapi/startapp?appId=20000116&actionType=toAccount&account=pay%40example.com&amount=1.01"
+	const scheme = "alipays://platformapi/startapp?actionType=toAccount&amount=1.01&appId=09999988&goBack=NO&memo=202612010001&userId=2088123456789012"
 	view := apiOrderViewData(usecase.OrderView{
 		Order: order.Order{
 			Type:             payment.Alipay,
@@ -123,6 +123,7 @@ func TestPublicOrderViewCarriesAlipayScheme(t *testing.T) {
 		TimeoutMinutes:   5,
 		RemainingSeconds: 300,
 		AlipayScheme:     scheme,
+		AlipayUserID:     "2088123456789012",
 	})
 
 	raw, err := json.Marshal(view)
@@ -135,6 +136,9 @@ func TestPublicOrderViewCarriesAlipayScheme(t *testing.T) {
 	}
 	if got, _ := data["alipayScheme"].(string); got != scheme {
 		t.Fatalf("公开订单响应必须带 alipayScheme，实际 %q", got)
+	}
+	if got, _ := data["alipayUserId"].(string); got != "2088123456789012" {
+		t.Fatalf("公开订单响应必须带 alipayUserId，实际 %q", got)
 	}
 
 	// 未配置收款账号时为空串：收银台靠这个空值退回扫码，不能变成 undefined 或缺字段。

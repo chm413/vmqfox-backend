@@ -365,8 +365,8 @@ ALTER TABLE orders
 全部被占 → CodeOverloaded「订单超出负荷，请稍后重试」
 ```
 
-**转账确认单兜底（V3.7 起）**：支付宝订单只要在系统设置里配置了收款账号
-（`alipayAccount`，即「转账确认单」用的收款支付宝账号），就**不需要逐个导入精确码**——
+**转账兜底（V3.7 起，V3.11 改用 userId 协议）**：支付宝订单只要在系统设置里配置了收款人
+支付宝 UID（`alipayUserId`，2088 开头），就**不需要逐个导入精确码**——
 无精确码的候选价位由按订单临时拼接的 `alipays://` 转账 scheme 兜底
 （账号与实收金额预填，到账仍按金额精确匹配）。实现为两遍扫描：
 
@@ -435,7 +435,7 @@ ALTER TABLE orders
 | 配置项 | 存储 | 默认 | 作用 | 状态 |
 | :-- | :-- | :-- | :-- | :-- |
 | `epayPriceAdjust` | settings | `1` | EPay 通道是否允许金额微调 | ⚠️ 未实现（候选数写死 `priceLockAttempts=10`，微调恒开） |
-| `epayRequireExactCode` | settings | `1` | 微调候选必须存在精确金额码，否则跳过；**例外**：支付宝订单且已配置收款账号（`alipayAccount`）时，无码候选由按单拼接的转账确认单 scheme 兜底（精确码仍优先），见 §3.2 转账确认单 | ✅ 已实现（精确码门槛 + 转账兜底） |
+| `epayRequireExactCode` | settings | `1` | 微调候选必须存在精确金额码，否则跳过；**例外**：支付宝订单且已配置收款人 UID（`alipayUserId`）时，无码候选由按单拼接的转账 scheme 兜底（精确码仍优先），见 §3.2 转账兜底 | ✅ 已实现（精确码门槛 + 转账兜底） |
 | `epayLockAttempts` | settings | `10` | 候选金额个数（上限 100），决定偏差上限 `n-1` 分 | ⚠️ 未实现（同上，写死） |
 | `epayMaxPendingPerMerchant` | settings | `50` | 单商户待支付订单并发上限，防单商户吃满金额空间 | ⚠️ 未实现（P2 排期，见 §8） |
 | `epayCreateRateLimit` / `epayCreateRateWindow` | settings | `10` / `1m` | 商户维度建单限流（按 `merchant_id` 分桶） | ⚠️ 未实现（目前只有 IP 维度限流） |
@@ -649,7 +649,7 @@ GET      /api/merchant/key/public/:id      # 只导出平台公钥（V2）
 ```
 
 `qrcode` 直接给收款码内容而非图片 URL，让商户用自己前端渲染二维码，省一次往返。
-`payurl` 复用现有收银台（hash 路由 `#/payment/:publicToken`），自然继承支付宝转账确认单能力。
+`payurl` 复用现有收银台（hash 路由 `#/payment/:publicToken`），自然继承支付宝转账深链能力。
 
 **`api.php?act=order`（V1 查单，v3.4 补字段表）**
 
@@ -705,7 +705,7 @@ GET      /api/merchant/key/public/:id      # 只导出平台公钥（V2）
 | 接口未实现（query/refund/settle） | `-1` | `接口未开通` |
 | 金额非法 | `-1` | `金额格式错误` |
 | 金额被占用（严格等额，候选中有精确码但锁被占） | `-1` | `该金额正在支付中，请稍后重试` |
-| 无精确码（严格等额，且未配置支付宝收款账号/微信无码） | `-1` | `该金额暂无可用收款码，请稍后重试或联系站长核对二维码配置` |
+| 无精确码（严格等额，且未配置支付宝 UID/微信无码） | `-1` | `该金额暂无可用收款码，请稍后重试或联系站长核对二维码配置` |
 | 订单号重复且金额不一致 | `-1` | `商户订单号已存在且金额不一致` |
 | 回调地址不合规 | `-1` | `notify_url 必须是公网可访问地址` |
 | 监控端离线 | `-1` | `收款通道异常` |
@@ -1072,7 +1072,7 @@ sign = 9bea14e3e7b6f68ac4e479b9c3c9b3c5
 | `notificationSucceeded` | ✅ 完全复用 | `success`/空正文判定已兼容 |
 | `NotificationService.deliver` | ❌ **需改** | topic 白名单、方法、载荷校验三处 |
 | `public_token` 收银台 | ✅ 完全复用 | `payurl` 指向同一页面 |
-| 支付宝转账确认单 | ✅ 自动继承 | 收银台已支持，EPay 订单同样生效 |
+| 支付宝转账深链 | ✅ 自动继承 | 收银台已支持，EPay 订单同样生效 |
 | `settings.key` 原生验签 | ✅ 保留 | 与 EPay 商户密钥互不影响 |
 | `OrderService.Create` | ⚠️ 只复用两个 helper | 验签、密钥依赖、通知地址回落均不适用 |
 | 挂机端协议 | ❌ 零改动 | 与协议无关 |

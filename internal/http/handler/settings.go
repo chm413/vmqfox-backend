@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/hulisang/vmqfox-backend/internal/compat/php"
@@ -24,7 +25,9 @@ type updateSettingsRequest struct {
 	Close  string `json:"close" form:"close"`
 	Wxpay  string `json:"wxpay" form:"wxpay"`
 	Zfbpay string `json:"zfbpay" form:"zfbpay"`
-	// AlipayAccount 用于生成支付宝转账确认单深度链接，留空即退回二维码扫码。
+	// AlipayUserID 是收款人支付宝 UID（2088 开头），用于生成转账深度链接。
+	AlipayUserID string `json:"alipayUserId" form:"alipayUserId"`
+	// AlipayAccount 是旧版字段别名，仅用于兼容尚未升级的前端；服务端会按 UID 校验。
 	AlipayAccount string `json:"alipayAccount" form:"alipayAccount"`
 }
 
@@ -42,16 +45,18 @@ func getSettingsHandler(service SettingsManager) gin.HandlerFunc {
 
 		values := result.Values
 		data := gin.H{
-			"user":          result.Username,
-			"pass":          "",
-			"key":           values[setting.MerchantKey],
-			"lastheart":     values[setting.LastHeartKey],
-			"lastpay":       values[setting.LastPayKey],
-			"jkstate":       values[setting.MonitorStateKey],
-			"close":         values[setting.CloseMinutesKey],
-			"wxpay":         values[setting.WechatPayURLKey],
-			"zfbpay":        values[setting.AlipayPayURLKey],
-			"alipayAccount": values[setting.AlipayAccountKey],
+			"user":         result.Username,
+			"pass":         "",
+			"key":          values[setting.MerchantKey],
+			"lastheart":    values[setting.LastHeartKey],
+			"lastpay":      values[setting.LastPayKey],
+			"jkstate":      values[setting.MonitorStateKey],
+			"close":        values[setting.CloseMinutesKey],
+			"wxpay":        values[setting.WechatPayURLKey],
+			"zfbpay":       values[setting.AlipayPayURLKey],
+			"alipayUserId": values[setting.AlipayUserIDKey],
+			// 旧前端兼容：字段名保留，值现在是 2088 UID（旧手机号/邮箱配置不会返回）。
+			"alipayAccount": values[setting.AlipayUserIDKey],
 		}
 		// 运行参数平铺返回，前端按同一份 key 渲染「运行参数」表单。
 		for _, key := range setting.TunableKeys() {
@@ -97,15 +102,20 @@ func updateSettingsHandler(service SettingsManager) gin.HandlerFunc {
 				tunables[key] = value
 			}
 		}
+		alipayUserID := params["alipayUserId"]
+		if strings.TrimSpace(alipayUserID) == "" {
+			// 兼容旧前端：老字段名 alipayAccount，但语义已要求 2088 UID。
+			alipayUserID = params["alipayAccount"]
+		}
 		if err := service.Update(c.Request.Context(), usecase.UpdateSettingsInput{
-			Username:      params["user"],
-			Password:      params["pass"],
-			MerchantKey:   params["key"],
-			CloseMinutes:  params["close"],
-			WechatPayURL:  params["wxpay"],
-			AlipayPayURL:  params["zfbpay"],
-			AlipayAccount: params["alipayAccount"],
-			Tunables:      tunables,
+			Username:     params["user"],
+			Password:     params["pass"],
+			MerchantKey:  params["key"],
+			CloseMinutes: params["close"],
+			WechatPayURL: params["wxpay"],
+			AlipayPayURL: params["zfbpay"],
+			AlipayUserID: alipayUserID,
+			Tunables:     tunables,
 		}); err != nil {
 			writeSettingsError(c, err)
 			return

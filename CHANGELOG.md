@@ -2,6 +2,34 @@
 
 本文件从 V3.7 开始维护。更早版本的变更以 Git 标签（`V3.6` 及以前）和 GitHub Release 说明为准。
 
+## V3.11.0 · 2026-12-01
+
+> 主题：**支付宝转账深链改用官方个人转账预填充协议（userId + memo）。**
+
+### 协议修正
+
+- 收紧为支付宝「转账到账户」的预填充 Scheme：
+  `alipays://platformapi/startapp?appId=09999988&actionType=toAccount&goBack=NO&amount=<实付金额>&userId=<2088 UID>&memo=<交易号>`。
+- 旧实现使用 `appId=20000116` + `account=手机号/邮箱`，不是该协议；本版删除，不再携带 `account` 参数。
+- 金额仍取 `reallyPrice`（实收微调后金额），`memo` 取本系统交易号 `PayID`，便于用户账单对账。
+- `userId` 必须是 **2088 开头且只含数字**：手机号/邮箱在保存时直接拒绝，运行期非法值不生成链接，收银台安静退回扫码。
+
+### 配置与兼容
+
+- 后台设置项从 `alipayAccount` 改为 **`alipayUserId`**（管理台标签改为「支付宝 UID（2088 开头）」）；
+  公开订单响应字段从 `alipayAccount` 改为 `alipayUserId`。
+- 旧库兼容：`alipayAccount` 中如果已经是合法 2088 UID，读取时自动作为新键初值；保存时清空旧键。
+  手机号/邮箱不会被迁移（它们本来就不能用于新协议）。
+- 旧版前端仍提交 `alipayAccount` 时，服务端会按别名接收并按 UID 校验，避免升级瞬间后台无法保存。
+
+### 测试与验证
+
+- 域名单测覆盖：appId/actionType/goBack/userId/amount/memo、URL 编码、空 memo、非法 UID、非支付宝订单。
+- 用例层覆盖：金额取 `reallyPrice`、memo 取 `PayID`、新键优先/旧键合法 UID 兼容、非法 UID 回退扫码。
+- 设置层覆盖：邮箱保存被拒、UID 去空格落库、旧键合法 UID 回显迁移。
+- 前端 `pnpm test` / `pnpm build` 通过。
+- 本次无数据库结构变更；实机联调因 Xterminal MCP 连接断开未复跑，协议参数由单元测试与 EPay 集成用例锁定。
+
 ## V3.10.0 · 2026-11-30
 
 > 主题：**启动期数据库版本比对与自动迁移。**

@@ -321,7 +321,8 @@ func (s *EPayService) Create(ctx context.Context, input EPayCreateInput) (EPayCr
 		setting.MonitorStateKey,
 		setting.WechatPayURLKey,
 		setting.AlipayPayURLKey,
-		setting.AlipayAccountKey,
+		setting.AlipayUserIDKey,
+		setting.LegacyAlipayAccountKey,
 	})
 	if err != nil {
 		return EPayCreateResult{}, wrap(CodeDependency, "读取系统设置失败", err)

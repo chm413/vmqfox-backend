@@ -78,11 +78,13 @@ type PublicOrderView struct {
 	TimeoutMinutes   int    `json:"timeOut"`
 	CreatedAt        int64  `json:"date"`
 	RemainingSeconds int64  `json:"remainingSeconds"`
-	// AlipayScheme 为支付宝转账确认单深度链接；为空表示未配置收款账号或非支付宝订单，
+	// AlipayScheme 为支付宝转账深链；为空表示未配置 UID 或非支付宝订单，
 	// 收银台据此退回二维码扫码。
 	AlipayScheme string `json:"alipayScheme"`
-	// AlipayAccount 为收款方支付宝账号，仅在转账确认单订单里非空，供桌面端/扫码失败兜底展示。
-	AlipayAccount string `json:"alipayAccount"`
+	// AlipayUserID 为收款人支付宝 UID，仅在转账兜底订单里非空，供桌面端/扫码失败时展示。
+	AlipayUserID string `json:"alipayUserId"`
+	// AlipayAccount 是旧版字段的兼容别名，值与 AlipayUserID 相同；新前端不再使用。
+	AlipayAccount string `json:"alipayAccount,omitempty"`
 }
 
 type PublicOrderCheck struct {
@@ -386,7 +388,8 @@ func apiOrderViewData(result usecase.OrderView) PublicOrderView {
 		CreatedAt:        value.CreatedAt.Unix(),
 		RemainingSeconds: result.RemainingSeconds,
 		AlipayScheme:     result.AlipayScheme,
-		AlipayAccount:    result.AlipayAccount,
+		AlipayUserID:     result.AlipayUserID,
+		AlipayAccount:    result.AlipayUserID,
 	}
 }
 

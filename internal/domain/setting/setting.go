@@ -8,9 +8,13 @@ const (
 	CloseMinutesKey = "close"
 	WechatPayURLKey = "wxpay"
 	AlipayPayURLKey = "zfbpay"
-	// AlipayAccountKey 是收款方支付宝账号（手机号或邮箱），仅用于生成「转账确认单」
+	// AlipayUserIDKey 是收款人支付宝 UID（2088 开头），仅用于生成「转账到账户」
 	// 深度链接；留空时收银台退回二维码扫码，行为与未配置前完全一致。
-	AlipayAccountKey = "alipayAccount"
+	// 手机号/邮箱不是 userId，不能用于该 scheme。
+	AlipayUserIDKey = "alipayUserId"
+	// LegacyAlipayAccountKey 是旧版「收款账号」键（手机号/邮箱 + account 参数），
+	// V3.11 起不再参与 scheme 生成；保留仅用于读取旧库中已是 2088 UID 的值并迁移。
+	LegacyAlipayAccountKey = "alipayAccount"
 
 	// 以下为「运行参数」：V3.9 起可在后台修改，环境变量只作为首次启动的默认值。
 	// 密钥、数据库、监听地址、可信网段/出站白名单仍留在环境变量，避免把安全边界搬进数据库。
@@ -94,7 +98,8 @@ var allKeys = append([]string{
 	CloseMinutesKey,
 	WechatPayURLKey,
 	AlipayPayURLKey,
-	AlipayAccountKey,
+	AlipayUserIDKey,
+	LegacyAlipayAccountKey,
 	MasterKeyFingerprintKey,
 }, tunableKeys()...)
 
